@@ -2,6 +2,7 @@
 md() calls expect (the cell numbers of the v2 notebook the pages were first ported from; Part 4 and the reading are new keys).
 Notebook-only wording (kernel, widgets, caches) is replaced by app wording.
     /scratch/ralbe/miniconda3/envs/astro/bin/python make_nb_text.py
+Since 2026-12-11 nb_text.json is edited by hand (BHEx, plot colours, Part 5, less bold): re-running this overwrites those edits.
 """
 import json, os
 import nbformat
