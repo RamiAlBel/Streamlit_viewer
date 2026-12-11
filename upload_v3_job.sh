@@ -8,4 +8,4 @@
 #SBATCH --time=1-00:00:00
 #SBATCH -o /scratch/ralbe/ipole_abc_web/upload_v3_%j.out
 cd /scratch/ralbe/ipole_abc_web
-.venv311/bin/python -u commit_rest.py
+HF_HOME=/home/ralbe/.cache/huggingface .venv311/bin/python -u commit_rest.py "$@"   # HF_HOME: the login token lives there, not in the shell's HF_HOME
