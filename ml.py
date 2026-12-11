@@ -45,7 +45,7 @@ def md(i, *subs):
     st.markdown(s)
 
 
-def _png(fig, dpi=100):
+def _png(fig, dpi=200):
     buf = io.BytesIO()
     fig.savefig(buf, format='png', dpi=dpi, bbox_inches='tight')
     plt.close(fig)
@@ -60,7 +60,8 @@ def _fig_png(name, args):
 def plot(fn, *args):
     """draw fig_<name>(*args) (cached by its arguments)"""
     with st.spinner('plotting'):
-        st.image(_fig_png(fn.__name__, args))
+        png = _fig_png(fn.__name__, args)
+        st.image(png, width=int.from_bytes(png[16:20], 'big') // 2)      # drawn at 200 dpi, shown at the 100-dpi size: sharp on any screen
 
 
 def table(sty):
@@ -1186,123 +1187,15 @@ def page_blur():
     plot(fig_lc_blur, c['movie'], method, stokes)
 
 
-# ======================================================================================= Part 4: v3 against v2
-V2 = 'ml/v2'                                                   # v2 test results of the runs on both datasets (stage_v3_ml.py)
-MK4 = {1: 'o', 2: 's', 4: '^', 5: 'D'}
-MK5 = {'pool': 'o', 'xattn': 's'}
-SC4 = ['relL2 median', 'relL2 p90', 'relL2 only n≥1', 'flux err median', 'frames relL2<0.05', 'MAE [µJy/px]', '|ΔF| median [mJy]']
-BAD = {'frames relL2<0.05': lambda x: 1 - x, 'R²': lambda x: 1 - x}     # scores where higher is better: compare the shortfall
-
-def load_t1_v2(r):
-    t = read_csv(f'{V2}/results/{r}/test_frames.csv')
-    t['flux_err'] = np.abs(np.log(t.flux_pred.clip(1e-12) / t.flux_true.clip(1e-12)))
-    if exists(f'{V2}/nb_cache/pix_{r}.csv'):
-        px = read_csv(f'{V2}/nb_cache/pix_{r}.csv'); assert (px.g.to_numpy() == t.g.to_numpy()).all()
-        t['mae'], t['zero'], t['dF'] = px.mae.to_numpy() * 1e6, px.zero.to_numpy() * 1e6, px.dF.to_numpy() * 1e3
-    else: t['mae'] = t['zero'] = t['dF'] = np.nan
-    return t
-
-def scores2(d):
-    row = {}
-    for n in TGT:
-        e = d[n + '_pred'] - d[n + '_true']
-        row[(n, 'RMSE')] = np.sqrt(((10 ** d.logP_pred - 10 ** d.logP_true) ** 2).mean()) if n == 'logP' else np.sqrt((e ** 2).mean())
-        row[(n, 'R²')] = 1 - (e ** 2).sum() / ((d[n + '_true'] - d[n + '_true'].mean()) ** 2).sum()
-    return row
-
-@lru_cache(None)
-def tables_v3v2():
-    R4 = [r for r in T1 if r in T and exists(f'{V2}/results/{r}/test_frames.csv')]
-    with ThreadPoolExecutor(8) as ex:
-        S2 = dict(zip(R4, ex.map(lambda r: scores1(load_t1_v2(r)), R4)))
-    tab4 = pd.DataFrame({r: {(sc, v): (S2[r] if v == 'v2' else scores1(T[r]))[sc] for sc in SC4 for v in ('v2', 'v3')} for r in R4}).T
-    tab4.columns = pd.MultiIndex.from_tuples(tab4.columns)
-    P2 = task2()
-    K4 = [k for k in SET2 if base2(*k) in P2 and exists(f'{V2}/results_params/{base2(*k)}_rP/pred_test.csv')]
-    tab5 = pd.DataFrame({base2(*k): {c + (v,): x for v, d in (('v2', load_t2(*k, rp=f'{V2}/results_params')), ('v3', P2[base2(*k)]))
-                                     for c, x in scores2(d).items()} for k in K4}).T
-    if len(tab5):
-        tab5.columns = pd.MultiIndex.from_tuples(tab5.columns); tab5 = tab5[[(n, m, v) for n in TGT for m in ('RMSE', 'R²') for v in ('v2', 'v3')]]
-    return tab4, K4, tab5
-
-def style_vs(tab, fmt):
-    # colour each v3 cell by log2(error v3 / error v2), capped at a factor 2 either way
-    def css(df):
-        out = pd.DataFrame('', index=df.index, columns=df.columns)
-        for c in df.columns:
-            if c[-1] != 'v3': continue
-            bad = BAD.get(c[-2], lambda x: x)
-            q = np.log2(bad(df[c].astype(float)) / bad(df[c[:-1] + ('v2',)].astype(float)))
-            for i, x in q.items():
-                if np.isfinite(x): out.loc[i, c] = f'background-color: {mcolors.to_hex(plt.cm.RdYlGn_r(0.5 + 0.5 * np.clip(x, -1, 1)))}; color: black'
-        return out
-    return tab.style.apply(css, axis=None).format({c: fmt(c) for c in tab.columns}, na_rep='')
-
+# ======================================================================================= helpers
 def log_ticks(a_):
     import matplotlib.ticker as mticker
     for x_ in (a_.xaxis, a_.yaxis):
         x_.set_major_locator(mticker.LogLocator(subs=(1, 2, 5))); x_.set_major_formatter(mticker.FuncFormatter(lambda v, _: f'{v:g}'))
         x_.set_minor_formatter(mticker.NullFormatter())
 
-def _diag(a_, v):
-    v = v[np.isfinite(v)]
-    if len(v):
-        lo, hi = v.min() / 1.2, v.max() * 1.2; a_.plot([lo, hi], [lo, hi], c=INK, ls=':', lw=.8); a_.set_xlim(lo, hi); a_.set_ylim(lo, hi)
 
-def fig_v3v2_t1():
-    tab4 = tables_v3v2()[0]
-    fig, ax = plt.subplots(1, len(SC4), figsize=(3.3 * len(SC4), 3.6))
-    for a_, sc in zip(ax, SC4):
-        for r in tab4.index:
-            o, s, tag = parse1(r); c = TCOL[tag]
-            a_.scatter(tab4.loc[r, (sc, 'v2')], tab4.loc[r, (sc, 'v3')], marker=MK4[o], s=36, edgecolors=c, facecolors=c if s == 'I' else 'none', lw=1.2)
-        _diag(a_, tab4[[(sc, 'v2'), (sc, 'v3')]].to_numpy(float))
-        if sc != 'frames relL2<0.05': a_.set_xscale('log'); a_.set_yscale('log'); log_ticks(a_)
-        a_.set_title(sc, fontsize=9); a_.set_xlabel('v2', fontsize=8); a_.set_ylabel('v3', fontsize=8); a_.grid(alpha=.3, which='both'); a_.tick_params(labelsize=7)
-    h = [Line2D([], [], ls='', marker=MK4[o], c='0.3', label=METHOD[o]) for o in OPTS] + \
-        [Line2D([], [], ls='', marker='o', mfc=TCOL[t], mec=TCOL[t], label=TAG_LAB[t]) for t in TAGS] + [Line2D([], [], ls='', marker='o', mfc='none', mec='0.3', label='input IQU (open)')]
-    fig.legend(handles=h, loc='upper center', ncol=len(h), fontsize=8, frameon=False)
-    plt.tight_layout(rect=(0, 0, 1, 0.9)); return fig
-
-def fig_v3v2_t2():
-    _, K4, tab5 = tables_v3v2()
-    fig, ax = plt.subplots(1, len(TGT), figsize=(3.4 * len(TGT), 3.6))
-    for a_, n in zip(ax, TGT):
-        for k in K4:
-            arch, s, tag = k; c = TCOL[tag]; b = base2(*k)
-            a_.scatter(tab5.loc[b, (n, 'RMSE', 'v2')], tab5.loc[b, (n, 'RMSE', 'v3')], marker=MK5[arch], s=40, edgecolors=c, facecolors=c if s == 'I' else 'none', lw=1.2)
-        _diag(a_, tab5[[(n, 'RMSE', 'v2'), (n, 'RMSE', 'v3')]].to_numpy(float))
-        a_.set_xscale('log'); a_.set_yscale('log'); log_ticks(a_); a_.grid(alpha=.3, which='both'); a_.tick_params(labelsize=7)
-        a_.set_title({'inc': 'inc [deg]', 'a': 'spin a', 'th_spot': 'θ_spot [deg]', 'r_spot': 'r_spot [M]', 'logP': 'P [min]'}[n] + ': RMSE', fontsize=9)
-        a_.set_xlabel('v2', fontsize=8); a_.set_ylabel('v3', fontsize=8)
-    h = [Line2D([], [], ls='', marker=MK5[a], c='0.3', label=a) for a in MK5] + \
-        [Line2D([], [], ls='', marker='o', mfc=TCOL[t], mec=TCOL[t], label=TAG_LAB[t]) for t in TAGS] + [Line2D([], [], ls='', marker='o', mfc='none', mec='0.3', label='input IQU (open)')]
-    fig.legend(handles=h, loc='upper center', ncol=len(h), fontsize=8, frameon=False)
-    plt.tight_layout(rect=(0, 0, 1, 0.9)); return fig
-
-
-def page_v3v2():
-    md('p4_1')
-    with st.spinner('loading the v2 test results'):
-        tab4, K4, tab5 = tables_v3v2()
-    if not len(tab4):
-        st.info('no v2 results online'); return
-    st.caption(f'{len(tab4)} task-1 runs on both datasets')
-    table(style_vs(tab4, lambda c: FMT1.get(c[0], '{:.3f}')))
-    ratio = pd.DataFrame({sc: BAD.get(sc, lambda x: x)(tab4[(sc, 'v3')].astype(float)) / BAD.get(sc, lambda x: x)(tab4[(sc, 'v2')].astype(float)) for sc in SC4})
-    ratio['data'] = [TAG_LAB[parse1(r)[2]] for r in ratio.index]
-    st.caption('median over runs of error v3 / error v2 (for frames relL2<0.05: of 1 − share)')
-    table(ratio.groupby('data', sort=False).median().style.format('×{:.2f}'))
-    plot(fig_v3v2_t1)
-    md('p4_2')
-    if not len(K4):
-        st.info('no v2 task-2 results online'); return
-    st.caption(f'{len(K4)} task-2 settings on both datasets')
-    table(style_vs(tab5, lambda c: '{:.4f}' if c[1] == 'R²' else '{:.3g}'))
-    plot(fig_v3v2_t2)
-
-
-# ======================================================================================= Part 5: hot spot or disk only
+# ======================================================================================= Part 4: hot spot or disk only
 DET = 'ml/detect'                     # null_test.py: every task-1 network run on the disk-only movie B of each test movie
 DET_BASE = {'lc_rms': 'light-curve rms / mean', 'excess_max': 'max excess over the median image'}
 
@@ -1525,5 +1418,5 @@ def page_reading():
 
 PAGES = {'ML · overview and runs': page_overview, 'ML 1 · primary/secondary images & DPA': page_seg, 'ML 1 · task 1 scores (relL2)': page_scores,
          'ML 1 · task 1 movies, angles and parameters': page_movies, 'ML 2 · task 2 parameters': page_task2, 'ML 3 · blurred movies': page_blur,
-         'ML 4 · v3 against v2': page_v3v2, 'ML 5 · hot spot or disk only': page_detect,
+         'ML 4 · hot spot or disk only': page_detect,
          'ML · reading of the results': page_reading}

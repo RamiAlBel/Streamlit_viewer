@@ -120,7 +120,7 @@ def movie_png(has_spot, mid, scale, stokes, log, beam, panel=1.25):
     fig.suptitle(f'{"spot" if has_spot else "disk-only"} movie {mid}   Stokes {"IQU"[stokes]}   '
                  f'({scale} scale{", log" if log and stokes == 0 else ""})   blur: {beam}', fontsize=11, y=1.0 if has_spot else 1.15)
     buf = io.BytesIO()
-    fig.savefig(buf, format='png', dpi=110, bbox_inches='tight')
+    fig.savefig(buf, format='png', dpi=200, bbox_inches='tight')
     plt.close(fig)
     return buf.getvalue()
 
@@ -154,7 +154,7 @@ def corner_png(has_spot, cols, bins, panel=1.15):
             else: a.set_ylabel(lab[ci], fontsize=8)
     fig.suptitle(f'{len(df)} movies', fontsize=12, y=0.92)
     buf = io.BytesIO()
-    fig.savefig(buf, format='png', dpi=100, bbox_inches='tight')
+    fig.savefig(buf, format='png', dpi=200, bbox_inches='tight')
     plt.close(fig)
     return buf.getvalue()
 
@@ -250,13 +250,14 @@ def distributions():
         if len(cols) < 2:
             st.warning('select at least 2 parameters'); return
         with st.spinner('plotting'):
-            st.image(corner_png(st.session_state.corner_spot, tuple(cols), st.session_state.corner_bins))
+            png = corner_png(st.session_state.corner_spot, tuple(cols), st.session_state.corner_bins)
+            st.image(png, width=int.from_bytes(png[16:20], 'big') // 2)      # 200 dpi shown at the 100-dpi size
 
 
 st.title('ipole_abc ADAF hot-spot movies (v3)')
 st.caption('Sgr A*, 230 GHz, Kerr; A = noisy disk + hot spot, B = noisy disk, C = hot spot only; plus disk-only movies.')
 ML_PAGES = ['ML · overview and runs', 'ML 1 · primary/secondary images & DPA', 'ML 1 · task 1 scores (relL2)', 'ML 1 · task 1 movies, angles and parameters',
-            'ML 2 · task 2 parameters', 'ML 3 · blurred movies', 'ML 4 · v3 against v2', 'ML 5 · hot spot or disk only',
+            'ML 2 · task 2 parameters', 'ML 3 · blurred movies', 'ML 4 · hot spot or disk only',
             'ML · reading of the results']   # = ml.PAGES (ml is imported on first visit)
 page = st.sidebar.radio('page', ['Movie viewer', 'Parameter distributions'] + ML_PAGES)
 if page == 'Movie viewer':
