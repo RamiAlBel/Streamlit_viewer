@@ -13,7 +13,7 @@ import glob, os
 import numpy as np, pandas as pd
 
 ML, ML2, OUT = '/scratch/ralbe/ipole_abc_ml_v3', '/scratch/ralbe/ipole_abc_ml_v2', '/scratch/ralbe/ipole_abc_web/hf_stage_v3/ml'
-TAGS = {'none': f'{ML}/data', 'ngeht_n0': f'{ML}/data_obs/ngeht_n0', 'eht_n0': f'{ML}/data_obs/eht_n0'}
+TAGS = {'none': f'{ML}/data', **{t: f'{ML}/data_obs/{t}' for t in ('bhex_n0', 'ngeht_n0', 'eht_n0') if os.path.exists(f'{ML}/data_obs/{t}/movies.csv')}}
 
 
 def link(src, dst):
@@ -33,7 +33,7 @@ def link_tree(src, dst, skip=('.pt',)):
 link_tree(f'{ML}/code', f'{OUT}/code')
 for f in ['movies.csv', 'frames.csv']:
     link(f'{ML}/data/{f}', f'{OUT}/data/{f}')
-for tag in ('ngeht_n0', 'eht_n0'):
+for tag in [t for t in TAGS if t != 'none']:
     link(f'{TAGS[tag]}/movies.csv', f'{OUT}/data_obs/{tag}/movies.csv')
 for d in ['dpa', 'nb_cache', 'results', 'results_params']:
     link_tree(f'{ML}/{d}', f'{OUT}/{d}')

@@ -52,9 +52,10 @@ def table(sty):
 
 
 # ======================================================================================= cell 7: setup
-TAGS = ['none', 'ngeht_n0', 'eht_n0']                       # data versions: unblurred, ngEHT beam, EHT beam (no noise)
-TAG_LAB = {'none': 'unblurred', 'ngeht_n0': 'ngEHT (8/3 M)', 'eht_n0': 'EHT (4 M)'}
+TAGS = ['none', 'bhex_n0', 'ngeht_n0', 'eht_n0']            # data versions: unblurred, BHEx / ngEHT / EHT beam (no noise), sharpest first
+TAG_LAB = {'none': 'unblurred', 'bhex_n0': 'BHEx (6 µas = 1.16 M)', 'ngeht_n0': 'ngEHT (8/3 M)', 'eht_n0': 'EHT (4 M)'}
 ddir = lambda tag: 'ml/data' if tag == 'none' else f'ml/data_obs/{tag}'
+TAGS = [t for t in TAGS if exists(f'{ddir(t)}/movies.csv')]          # BHEx only once its data are online
 MOV = {tag: read_csv(f'{ddir(tag)}/movies.csv') for tag in TAGS}     # same movies, split and frames; only 'scale' differs
 mov = MOV['none']; fra = read_csv('ml/data/frames.csv')
 mov['cos_inc'] = np.cos(np.radians(mov.inc))
@@ -68,7 +69,7 @@ OPTS = (1, 2, 4, 5)                                           # method 3 (3D U-N
 METHOD = {1: '1 single frame', 2: '2 frame + neighbours', 4: '4 disk subtraction', 5: '5 disk subtr. + neighbours'}
 MCOL = {1: 'tab:blue', 2: 'tab:green', 4: 'tab:purple', 5: 'tab:red'}
 BAR_LAB = {1: 'single\nframe', 2: 'frame +\nneigh.', 4: 'disk\nsubtract', 5: 'disk sub.\n+ neigh.'}
-TCOL = {'none': 'k', 'ngeht_n0': 'tab:blue', 'eht_n0': 'tab:red'}
+TCOL = {'none': 'k', 'bhex_n0': 'tab:orange', 'ngeht_n0': 'tab:blue', 'eht_n0': 'tab:red'}
 run1 = lambda o, s, tag='none': f'opt{o}_{s}' + ('' if tag == 'none' else f'_{tag}')
 def parse1(r):                                                # 'opt2_I_eht_n0' -> (2, 'I', 'eht_n0')
     p = r.split('_'); return int(p[0][3]), p[1], '_'.join(p[2:]) or 'none'
@@ -504,6 +505,227 @@ def fig_pa_params():
     ax[0, 0].legend(fontsize=7); plt.tight_layout(); return fig
 
 
+# ======================================================================================= task 1: primary / secondary images and DPA, every version
+# per test frame and source: n=0 / n≥1 flux [Jy], centroid PA, R (ml/dpa/seg/<src>.csv, ipole_abc_ml_v3/code/seg_stats.py)
+SEG = 'ml/dpa/seg'
+THR = {'1 %': 0.01, '3 %': 0.03, '10 %': 0.10}
+SEG_TXT = r"""
+### Primary and secondary images: angles and hallucinations, every network and data version
+
+Every spot image C (true or predicted) is split into its **primary** (n = 0, direct) and **secondary** (n ≥ 1, lensed) part with the
+segmentation of Section 1.9: connected blobs above 0.3 % of the frame's brightest pixel, the blob farthest from the critical curve is
+the primary, all others are secondary. Each part's **position angle** PA is the angle of its flux centroid (counter-clockwise from up),
+and **DPA = PA₁ − PA₀** (secondary minus primary, wrapped to ±180°).
+
+* **Truth** is always the dataset's exact split of the unblurred C (the renderer knows which light is n = 0), whatever the data
+  version: blur changes what the networks see, not where the light is. A part is **present** in the truth by the dataset rule:
+  its flux is above 1 % of its own peak over the movie.
+* A part is **present in a prediction** when its flux is above a threshold (choose below: 1, 3 or 10 %) of the true part's peak over
+  the movie, both in Jy. A blurred network predicts the blurred C; its flux is converted to Jy with that version's scale.
+* **Hallucinated primary (secondary)**: present in the prediction in a frame where the truth has none. The rate is the share of
+  the truth-absent frames. **Missed**: the reverse, as a share of the truth-present frames.
+* **\|ΔDPA\|** = \|predicted DPA − true DPA\| on frames where both parts are present in truth and prediction and the true secondary
+  centroid lies ≥ 2 M from the centre (a nearly full ring has no meaningful angle). **DPA measured** = share of the frames with a true
+  DPA on which the prediction also gives one.
+* **Floor** ("true C, segmented"): the same segmentation applied to the true C of that data version. It shows what blur and the
+  segmentation rule alone cost; a network cannot be expected to beat it by much.
+
+**Reading the blurred rows.** Under the ngEHT and EHT beams the secondary often merges into the primary's blob, so the floor itself
+loses most DPAs (EHT: the true C gives a DPA in only about a third of the frames). And once the real primary has faded, the blurred
+secondary arc is the blob farthest from the critical curve and gets *labelled* primary: the floor then shows ~65 % "hallucinated
+primaries". That is the segmentation of a blurred image, not the network inventing light. Compare each network with the floor of its
+data version, or switch the reference below to **the segmented true C of the same data version**: then every rate and angle error is
+the network's own (prediction against what the same rule finds in the true blurred C), and the floors drop out.
+"""
+
+def seg_srcs():
+    return [f'GT_{t}' for t in TAGS] + [r for r in T1 if r in T]
+
+@lru_cache(None)
+def seg_raw():
+    ex = read_csv(f'{SEG}/exact.csv')
+    E = ex.pivot(index=['id', 'k'], columns='comp', values=['F', 'present', 'peak', 'PA', 'R']); E.columns = [f'{a}_{b}' for a, b in E.columns]
+    def one(s):
+        d = read_csv(f'{SEG}/{s}.csv').pivot(index=['id', 'k'], columns='comp', values=['F', 'PA', 'R'])
+        d.columns = [f'{a}_{b}' for a, b in d.columns]; return d.reindex(E.index)
+    ok = [s for s in seg_srcs() if exists(f'{SEG}/{s}.csv')]
+    with ThreadPoolExecutor(8) as ex_:
+        return E, dict(zip(ok, ex_.map(one, ok)))
+
+@lru_cache(None)
+def seg_frames(src, thr, ref='exact'):
+    """per test frame: reference / prediction presence of both parts, PA errors and DPA error (NaN where undefined).
+    ref 'exact' = the dataset's split of the unblurred C; 'gt' = the segmented true C of the same data version (network-only errors)"""
+    E, S = seg_raw(); d = S[src]
+    p0, p1 = d.F_n0 >= thr * E.peak_n0, d.F_n1 >= thr * E.peak_n1
+    if ref == 'gt':
+        G = S[f'GT_{seg_tag(src)}']; t0, t1 = G.F_n0 >= thr * E.peak_n0, G.F_n1 >= thr * E.peak_n1
+        E = pd.DataFrame({'PA_n0': G.PA_n0, 'PA_n1': G.PA_n1, 'R_n1': G.R_n1}, index=E.index)
+    else:
+        t0, t1 = E.present_n0.astype(bool), E.present_n1.astype(bool)
+    ring = E.R_n1 >= 2
+    o = pd.DataFrame({'t0': t0, 't1': t1, 'p0': p0, 'p1': p1})
+    o['dpa_t'] = dpa.wrap(E.PA_n1 - E.PA_n0).where(t0 & t1 & ring)
+    o['dpa_p'] = dpa.wrap(d.PA_n1 - d.PA_n0).where(p0 & p1)
+    o['eD'] = np.abs(dpa.wrap(o.dpa_p - o.dpa_t))
+    o['e0'] = np.abs(dpa.wrap(d.PA_n0 - E.PA_n0)).where(t0 & p0)
+    o['e1'] = np.abs(dpa.wrap(d.PA_n1 - E.PA_n1)).where(t1 & p1 & ring)
+    o = o.reset_index(); o['movie'] = o.id.map(row_of_id); return o
+
+def rate(num, den):
+    return 100 * num.sum() / den.sum() if den.sum() else np.nan
+
+def seg_summary(f):
+    has_t = f.dpa_t.notna()
+    return {'|ΔDPA| median [deg]': f.eD.median(), '|ΔDPA| p90 [deg]': f.eD.quantile(.9), 'within 10° [%]': rate(f.eD < 10, f.eD.notna()),
+            'DPA measured [%]': rate(has_t & f.dpa_p.notna(), has_t), '|ΔPA₀| median [deg]': f.e0.median(), '|ΔPA₁| median [deg]': f.e1.median(),
+            'halluc. primary [%]': rate(~f.t0 & f.p0, ~f.t0), 'halluc. secondary [%]': rate(~f.t1 & f.p1, ~f.t1),
+            'missed primary [%]': rate(f.t0 & ~f.p0, f.t0), 'missed secondary [%]': rate(f.t1 & ~f.p1, f.t1)}
+SEG_LOW = ['|ΔDPA| median [deg]', '|ΔDPA| p90 [deg]', '|ΔPA₀| median [deg]', '|ΔPA₁| median [deg]', 'halluc. primary [%]', 'halluc. secondary [%]',
+           'missed primary [%]', 'missed secondary [%]']                                    # lower = better
+SEG_HIGH = ['within 10° [%]', 'DPA measured [%]']
+seg_tag = lambda s: s[3:] if s.startswith('GT_') else parse1(s)[2]
+seg_lab = lambda s: f'true C, segmented — {TAG_LAB[s[3:]]}' if s.startswith('GT_') else s
+
+@st.cache_data(show_spinner=False)
+def seg_table(srcs, thr, ref='exact'):
+    E, S = seg_raw()
+    rows = {}
+    for s in srcs:
+        if s not in S or (ref == 'gt' and s.startswith('GT_')): continue
+        lab = {'data': TAG_LAB[seg_tag(s)]} | ({'method': 'floor (true C)', 'input': ''} if s.startswith('GT_') else {'method': METHOD[parse1(s)[0]], 'input': parse1(s)[1]})
+        rows[s] = lab | seg_summary(seg_frames(s, thr, ref))
+    return pd.DataFrame(rows).T
+
+# metric for the curves / grids: name -> (per-frame values, aggregation)
+SEG_MET = {'|ΔDPA| median [deg]': lambda f: (f.eD, 'median'), '|ΔPA₀| median [deg]': lambda f: (f.e0, 'median'),
+           '|ΔPA₁| median [deg]': lambda f: (f.e1, 'median'),
+           'DPA measured [%]': lambda f: ((f.dpa_p.notna() * 100.).where(f.dpa_t.notna()), 'mean'),
+           'halluc. primary [%]': lambda f: ((f.p0 * 100.).where(~f.t0), 'mean'), 'halluc. secondary [%]': lambda f: ((f.p1 * 100.).where(~f.t1), 'mean'),
+           'missed primary [%]': lambda f: (((~f.p0) * 100.).where(f.t0), 'mean'), 'missed secondary [%]': lambda f: (((~f.p1) * 100.).where(f.t1), 'mean')}
+
+def binned_agg(x, y, how, nb=8, min_n=20):
+    # aggregate y in equal-count bins of x (per value for discrete x), over frames where y is defined; drops bins with < min_n frames
+    x, y = np.asarray(x, float), np.asarray(y, float); ok = np.isfinite(x) & np.isfinite(y); x, y = x[ok], y[ok]
+    if len(x) < min_n: return np.array([]), np.array([])
+    if len(np.unique(x)) <= 12: b = x
+    else:
+        e = np.unique(np.quantile(x, np.linspace(0, 1, nb + 1))); b = np.clip(np.digitize(x, e[1:-1]), 0, len(e) - 2)
+    g = pd.DataFrame({'b': b, 'x': x, 'y': y}).groupby('b'); n = g.size() >= min_n
+    return g.x.median()[n].to_numpy(), getattr(g.y, how)()[n].to_numpy()
+
+def style_seg(s):
+    if s.startswith('GT_'): return dict(c=TCOL[s[3:]], ls=':', lw=2.2, label=f'floor, {TAG_LAB[s[3:]]}')
+    o, st_, tag = parse1(s)
+    return dict(c=TCOL[tag], ls='-' if st_ == 'I' else '--', marker='o' if st_ == 'I' else 's', ms=3, mfc=TCOL[tag] if st_ == 'I' else 'w',
+                label=f'{TAG_LAB[tag]}, {st_}')
+
+def fig_seg_vs(p, metrics, srcs, thr, title, ref='exact'):
+    fig, ax = plt.subplots(1, len(metrics), figsize=(4.3 * len(metrics), 3.9), squeeze=False); ax = ax[0]
+    for a_, mt in zip(ax, metrics):
+        for s in srcs:
+            f = seg_frames(s, thr, ref); y, how = SEG_MET[mt](f); a_.plot(*binned_agg(xval(p, f.movie), y, how), **style_seg(s))
+        a_.set_xlabel(xlab(p), fontsize=8); a_.set_title(mt, fontsize=10); a_.grid(alpha=.3); a_.tick_params(labelsize=7)
+        if '%' in mt: a_.set_ylim(-3, 103)
+    h, l = ax[0].get_legend_handles_labels()
+    fig.legend(h, l, loc='upper center', ncol=min(len(l), 6), fontsize=8, frameon=False, title=title, title_fontsize=10)
+    plt.tight_layout(rect=(0, 0, 1, 0.8)); return fig
+
+def fig_seg_grid(metric, srcs, thr, params, title, ref='exact', ncol=5):
+    params = list(params); nr = -(-len(params) // ncol)
+    fig, ax = plt.subplots(nr, ncol, figsize=(3.7 * ncol, 2.9 * nr + 0.9), squeeze=False)
+    for a_, p in zip(ax.flat, params):
+        for s in srcs:
+            f = seg_frames(s, thr, ref); y, how = SEG_MET[metric](f); a_.plot(*binned_agg(xval(p, f.movie), y, how), **style_seg(s))
+        a_.set_xlabel(xlab(p), fontsize=8); a_.tick_params(labelsize=7); a_.grid(alpha=.3)
+        if '%' in metric: a_.set_ylim(-3, 103)
+    for a_ in ax.flat[len(params):]: a_.axis('off')
+    for a_ in ax[:, 0]: a_.set_ylabel(metric, fontsize=8)
+    h, l = ax.flat[0].get_legend_handles_labels()
+    fig.legend(h, l, loc='upper center', ncol=min(len(l), 6), fontsize=8, frameon=False, title=title, title_fontsize=11)
+    plt.tight_layout(rect=(0, 0, 1, 1 - 0.9 / (2.9 * nr + 0.9))); return fig
+
+def fig_seg_heat(metric, thr, ref='exact'):
+    rows_ = ['floor (true C)'] + [METHOD[o] for o in OPTS]
+    tab = seg_table(tuple(seg_srcs()), thr, ref)
+    fig, ax = plt.subplots(1, 2, figsize=(2.3 * len(TAGS) * 2 + 2.5, 3.6), squeeze=False); ax = ax[0]
+    for a_, s_ in zip(ax, ('I', 'IQU')):
+        v = np.full((len(rows_), len(TAGS)), np.nan)
+        for j, t in enumerate(TAGS):
+            if f'GT_{t}' in tab.index: v[0, j] = tab.loc[f'GT_{t}', metric]
+            for i, o in enumerate(OPTS):
+                if run1(o, s_, t) in tab.index: v[i + 1, j] = tab.loc[run1(o, s_, t), metric]
+        fin = np.isfinite(v)
+        a_.imshow(np.where(fin, v, np.nan), cmap='RdYlGn' if metric in SEG_HIGH else 'RdYlGn_r', aspect='auto',
+                  vmin=np.nanmin(v) if fin.any() else 0, vmax=np.nanmax(v) if fin.any() else 1)
+        for (i, j), x in np.ndenumerate(v):
+            a_.text(j, i, f'{x:.3g}' if np.isfinite(x) else 'not run', ha='center', va='center', fontsize=8, c='k' if np.isfinite(x) else '0.5')
+        a_.set_xticks(range(len(TAGS))); a_.set_xticklabels([TAG_LAB[t] for t in TAGS], fontsize=8)
+        a_.set_yticks(range(len(rows_))); a_.set_yticklabels(rows_ if a_ is ax[0] else [], fontsize=8)
+        a_.axhline(0.5, c='k', lw=1); a_.set_title(f'{metric}, input {s_}', fontsize=10)
+    plt.tight_layout(); return fig
+
+def fig_dpa_scatter(srcs, thr, ref='exact'):
+    n = len(srcs); nc = min(n, 4); nr = -(-n // nc)
+    fig, ax = plt.subplots(nr, nc, figsize=(4 * nc, 4 * nr), squeeze=False)
+    for a_ in ax.flat[n:]: a_.axis('off')
+    for a_, s in zip(ax.flat, srcs):
+        f = seg_frames(s, thr, ref); ok = f.dpa_t.notna() & f.dpa_p.notna()
+        if ok.sum():
+            a_.hist2d(f.dpa_t[ok], f.dpa_p[ok], 72, range=[[-180, 180], [-180, 180]], cmap='magma_r', cmin=1, norm=mcolors.LogNorm())
+        a_.plot([-180, 180], [-180, 180], 'c-', lw=.8); a_.set_xlim(-180, 180); a_.set_ylim(-180, 180)
+        a_.set_title(f'{seg_lab(s)}\n{ok.sum()} frames, median |ΔDPA| {f.eD.median():.1f}°, ≤10°: {rate(f.eD < 10, f.eD.notna()):.0f} %', fontsize=8)
+        a_.set_xlabel('true DPA [deg]' if ref == 'exact' else 'DPA of the segmented true C [deg]', fontsize=8); a_.set_ylabel('predicted DPA [deg]', fontsize=8); a_.tick_params(labelsize=7)
+    plt.tight_layout(); return fig
+
+
+def page_seg():
+    st.markdown(SEG_TXT)
+    if not exists(f'{SEG}/exact.csv'):
+        st.info('the segmentation results are not online yet'); return
+    ref = 'gt' if st.radio('compare the predictions against', ['the exact truth (unblurred, physical)',
+                                                                 'the segmented true C of the same data version (network-only errors)'],
+                           horizontal=True, key='sg_ref').startswith('the segmented') else 'exact'
+    a, b, c_ = st.columns([1, 2, 1])
+    thr = THR[a.selectbox("presence threshold in a prediction (of the true part's peak)", list(THR), key='sg_thr')]
+    tags = b.multiselect('data versions', TAGS, default=TAGS, format_func=TAG_LAB.get, key='sg_tags')
+    inputs = c_.multiselect('input', ['I', 'IQU'], default=['I', 'IQU'], key='sg_in')
+    E, S = seg_raw()
+    st.caption(f'{len(E)} test frames from {E.index.get_level_values(0).nunique()} test movies; truth: primary absent in '
+               f'{int((~E.present_n0.astype(bool)).sum())} frames, secondary absent in {int((~E.present_n1.astype(bool)).sum())}, '
+               f'true DPA defined in {int(seg_frames("GT_none", thr).dpa_t.notna().sum())}.')
+    srcs = tuple(s for s in seg_srcs() if s in S and seg_tag(s) in tags and (parse1(s)[1] in inputs if not s.startswith('GT_') else ref == 'exact'))
+    if not srcs:
+        st.info('nothing selected'); return
+    st.markdown('**Summary.** One row per network, plus the floor of each data version. Green = better.')
+    table(seg_table(srcs, thr, ref).style.format({c: '{:.1f}' for c in SEG_LOW + SEG_HIGH}, na_rep='')
+          .background_gradient(cmap='RdYlGn_r', subset=SEG_LOW).background_gradient(cmap='RdYlGn', subset=SEG_HIGH))
+    st.markdown('**Method × data version.** One score for every method (rows; top row = the floor) and data version (columns); '
+                'input I left, input IQU right.')
+    hm = st.selectbox('score', ['|ΔDPA| median [deg]', 'within 10° [%]', 'DPA measured [%]', 'halluc. primary [%]', 'halluc. secondary [%]',
+                                'missed primary [%]', 'missed secondary [%]', '|ΔPA₀| median [deg]', '|ΔPA₁| median [deg]'], key='sg_hm')
+    plot(fig_seg_heat, hm, thr, ref)
+
+    st.markdown('**Against one parameter.** For one method: each score in equal-count bins of the chosen parameter (bins with fewer than '
+                '20 frames are dropped). Colour = data version, solid ● = input I, dashed ■ = input IQU, dotted = the floor of that version. '
+                'Hallucination rates are over the frames where the truth lacks that part, missed rates over the frames where it has it.')
+    a, b = st.columns(2)
+    o = a.selectbox('method', OPTS, index=OPTS.index(5), format_func=METHOD.get, key='sg_m')
+    p = b.selectbox('parameter', list(XPAR), index=list(XPAR).index('inc'), format_func=xlab, key='sg_p')
+    runs = tuple(s for s in srcs if s.startswith('GT_') or parse1(s)[0] == o)
+    plot(fig_seg_vs, p, ('|ΔDPA| median [deg]', 'DPA measured [%]', 'halluc. primary [%]', 'halluc. secondary [%]'), runs, thr, METHOD[o], ref)
+    plot(fig_seg_vs, p, ('missed primary [%]', 'missed secondary [%]', '|ΔPA₀| median [deg]', '|ΔPA₁| median [deg]'), runs, thr, METHOD[o], ref)
+
+    st.markdown('**Against every parameter.** One score, the same method, every movie parameter.')
+    mt = st.selectbox('score', list(SEG_MET), key='sg_gm')
+    params = st.multiselect('parameters', list(XPAR), default=list(XPAR), format_func=xlab, key='sg_gp')
+    if params: plot(fig_seg_grid, mt, runs, thr, tuple(params), f'{mt} — {METHOD[o]}', ref)
+
+    st.markdown('**Predicted against true DPA.** Test frames with a DPA in both, one panel per source (log colour scale); '
+                'points on the cyan diagonal are exact.')
+    plot(fig_dpa_scatter, runs, thr, ref)
+
+
 # ======================================================================================= cells 42-46: task 2
 RP = 'ml/results_params'
 TGT = {'inc': 'inclination [deg]', 'a': 'spin a', 'th_spot': 'θ_spot [deg]', 'r_spot': 'r_spot [M]', 'logP': 'period: |P̂/P − 1|'}
@@ -527,6 +749,26 @@ MK2 = {'I': dict(marker='o'), 'IQU': dict(marker='o', mfc='w')}
 def style2(k):
     p = k.split('_'); tag = '_'.join(p[2:]) or 'none'
     return dict(c=TCOL[tag], ls='-' if p[0] == 'pool' else '--', ms=4, lw=1.2, label=k, **MK2[p[1]])
+
+T2LAB = {'inc': 'inclination [deg]', 'a': 'spin a', 'th_spot': 'θ_spot [deg]', 'r_spot': 'r_spot [M]', 'logP': 'period P [min]'}
+def fig_t2_scatter(arch, stokes):
+    """predicted against true value of every target, one column per target, one row per data version (test movies; bars = predicted σ)"""
+    P2 = task2(); tags = [t for t in TAGS if base2(arch, stokes, t) in P2]
+    fig, ax = plt.subplots(len(tags), len(TGT), figsize=(3.3 * len(TGT), 3.1 * len(tags)), squeeze=False)
+    for i, t in enumerate(tags):
+        d = P2[base2(arch, stokes, t)]
+        for j, n in enumerate(TGT):
+            x, y, e = d[n + '_true'], d[n + '_pred'], d[n + '_sig']
+            if n == 'logP': x, y, e = 10 ** x, 10 ** y, np.log(10) * 10 ** y * e
+            a_ = ax[i, j]; a_.errorbar(x, y, e, fmt='.', ms=3, c=TCOL[t], ecolor=TCOL[t], elinewidth=.4, alpha=.6)
+            lo, hi = min(x.min(), y.min()), max(x.max(), y.max()); a_.plot([lo, hi], [lo, hi], 'k:', lw=.8)
+            rm = np.sqrt(((y - x) ** 2).mean()); a_.set_title(f'{TAG_LAB[t]}: RMSE {rm:.3g}', fontsize=8)
+            if n == 'logP': a_.set_xscale('log'); a_.set_yscale('log'); log_ticks(a_)
+            a_.tick_params(labelsize=7); a_.grid(alpha=.3)
+            if i == len(tags) - 1: a_.set_xlabel(f'true {T2LAB[n]}', fontsize=8)
+            if j == 0: a_.set_ylabel('predicted', fontsize=8)
+    fig.suptitle(f'{arch}, input {stokes}: predicted against true (bars: the network\'s 1σ)', fontsize=10)
+    plt.tight_layout(); return fig
 
 def fig_t2_grid(keys, params):
     P2 = task2()
@@ -560,7 +802,7 @@ tabO = tabO.loc[sorted(tabO.index, key=lambda r: (parse1(r)[0], parse1(r)[1], TA
 
 def fig_31():
     m = row_of_id[MID0]; f = fra[fra.movie == m]; g = int(f.index[f.has_n0][len(f.index[f.has_n0]) // 2])
-    fig, ax = plt.subplots(3, 3, figsize=(8.4, 8.4))
+    fig, ax = plt.subplots(3, len(TAGS), figsize=(2.8 * len(TAGS), 8.4), squeeze=False)
     for j, tag in enumerate(TAGS):
         a = npy_rows(f'ml/test_arrays/{tag}/A.npy', row_of[g], row_of[g] + 1)[0, 0].astype(float)
         c = npy_rows(f'ml/test_arrays/{tag}/C.npy', row_of[g], row_of[g] + 1)[0].astype(float)
@@ -580,7 +822,7 @@ def fig_32():
             else: a_.imshow(np.zeros_like(v), cmap='Greys', vmin=0, vmax=1, aspect='auto')
             for (p, q) in zip(*np.nonzero(ok)): a_.text(q, p, f'{v[p, q]:.3g}', ha='center', va='center', fontsize=8)
             for (p, q) in zip(*np.nonzero(~ok)): a_.text(q, p, status(run1(OPTS[p], s, TAGS[q])), ha='center', va='center', fontsize=7, c='0.5')
-            a_.set_xticks(range(3)); a_.set_xticklabels([TAG_LAB[t] for t in TAGS], fontsize=8)
+            a_.set_xticks(range(len(TAGS))); a_.set_xticklabels([TAG_LAB[t] for t in TAGS], fontsize=8)
             a_.set_yticks(range(len(OPTS))); a_.set_yticklabels([METHOD[o] for o in OPTS] if a_ is ax[i, 0] else [], fontsize=8)
             a_.set_title(f'{sc}, input {s}', fontsize=9)
     plt.tight_layout(); return fig
@@ -748,6 +990,11 @@ def page_task2():
     keys = tuple(k for k in keys if k in P2)
     if not keys: st.info('no task-2 test results for the chosen settings')
     elif params: plot(fig_t2_grid, keys, tuple(params))
+    st.markdown('**Predicted against true.** Every test movie, per target (columns) and data version (rows), for one architecture and '
+                'input; dotted = perfect prediction, bars = the predicted uncertainty σ.')
+    a, b = st.columns(2)
+    arch = a.selectbox('architecture', ('pool', 'xattn'), key='t2s_a'); stokes = b.selectbox('input', ('I', 'IQU'), key='t2s_s')
+    if any(base2(arch, stokes, t) in P2 for t in TAGS): plot(fig_t2_scatter, arch, stokes)
 
 
 def page_blur():
@@ -926,6 +1173,6 @@ def page_reading():
     md('reading')
 
 
-PAGES = {'ML · overview and runs': page_overview, 'ML 1 · task 1 scores': page_scores, 'ML 1 · task 1 movies and angles': page_movies,
-         'ML 2 · task 2 parameters': page_task2, 'ML 3 · blurred movies': page_blur, 'ML 4 · v3 against v2': page_v3v2,
-         'ML · reading of the results': page_reading}
+PAGES = {'ML · overview and runs': page_overview, 'ML 1 · primary/secondary images & DPA': page_seg, 'ML 1 · task 1 scores (relL2)': page_scores,
+         'ML 1 · task 1 movies and angles': page_movies, 'ML 2 · task 2 parameters': page_task2, 'ML 3 · blurred movies': page_blur,
+         'ML 4 · v3 against v2': page_v3v2, 'ML · reading of the results': page_reading}

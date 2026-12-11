@@ -18,7 +18,7 @@ st.set_page_config(page_title='ipole_abc movies v3', layout='wide')
 FOV = 32.0                                         # M
 EXT = [-FOV / 2, FOV / 2, -FOV / 2, FOV / 2]
 PIX = FOV / 128                                    # M per pixel
-BEAMS = {'none': 0, 'ngEHT': 8 / 3, 'EHT': 4.0}    # FWHM [M]
+BEAMS = {'none': 0, 'BHEx': 6.0 / 5.19, 'ngEHT': 8 / 3, 'EHT': 4.0}    # FWHM [M] (BHEx: 6 uas)
 
 # varied parameters: key, label, lo, hi of the prior, slider stops
 PARAMS = {
@@ -186,7 +186,7 @@ def viewer():
     st.markdown(
         '**A** = noisy disk + spot, **B** = noisy disk, **C** = spot; disk-only movies have one row (A = B). Frame titles: time in '
         'minutes; a **red** title marks the n=0 window. Number in a panel = Stokes I flux [Jy] of the unblurred image. Images: '
-        '128 x 128 px over 32 M (1 M = 5.19 uas), x to the right, y up. Blur: circular Gaussian beam, FWHM 8/3 M (ngEHT) or 4 M (EHT).')
+        '128 x 128 px over 32 M (1 M = 5.19 uas), x to the right, y up. Blur: circular Gaussian beam, FWHM 6 uas = 1.16 M (BHEx), 8/3 M (ngEHT) or 4 M (EHT).')
     df = load_params()
     c1, c2 = st.columns([1, 2])
     spot = c1.radio('hot spot', ['any', 'with', 'without'], horizontal=True, key='spot')
@@ -255,8 +255,8 @@ def distributions():
 
 st.title('ipole_abc ADAF hot-spot movies (v3)')
 st.caption('Sgr A*, 230 GHz, Kerr; A = noisy disk + hot spot, B = noisy disk, C = hot spot only; plus disk-only movies.')
-ML_PAGES = ['ML · overview and runs', 'ML 1 · task 1 scores', 'ML 1 · task 1 movies and angles', 'ML 2 · task 2 parameters',
-            'ML 3 · blurred movies', 'ML 4 · v3 against v2', 'ML · reading of the results']   # = ml.PAGES (ml is imported on first visit)
+ML_PAGES = ['ML · overview and runs', 'ML 1 · primary/secondary images & DPA', 'ML 1 · task 1 scores (relL2)', 'ML 1 · task 1 movies and angles',
+            'ML 2 · task 2 parameters', 'ML 3 · blurred movies', 'ML 4 · v3 against v2', 'ML · reading of the results']   # = ml.PAGES (ml is imported on first visit)
 page = st.sidebar.radio('page', ['Movie viewer', 'Parameter distributions'] + ML_PAGES)
 if page == 'Movie viewer':
     viewer()
