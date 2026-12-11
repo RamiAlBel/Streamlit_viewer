@@ -1,0 +1,8 @@
+# Quiet chrome: graphite neutrals, one accent (the hot-spot orange, darkened to pass 4.5:1 on white). The images carry the colour.
+[theme]
+base = "light"
+primaryColor = "#b8501c"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f4f2"
+textColor = "#191919"
+font = "sans serif"

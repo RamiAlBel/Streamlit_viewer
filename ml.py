@@ -12,10 +12,26 @@ import numpy as np, pandas as pd, matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
+import matplotlib.ticker
 from matplotlib.lines import Line2D
+from scipy.stats import gaussian_kde
 import streamlit as st
 import dpa_lib as dpa
 from store import exists, fetch, read_csv, npy_rows, npy_rows_multi
+
+# ---- one look for every figure: quiet axes and grid, colour only where it means something.
+#      INK = the truth (always the dark line), SPOT = the hot spot, GREY = disk only / reference.
+INK, MUTED, GREY, SPOT = '#191919', '#666666', '#9c9c9c', '#f47230'
+plt.rcParams.update({
+    'figure.facecolor': 'white', 'axes.facecolor': 'white', 'savefig.facecolor': 'white',
+    'axes.edgecolor': '#bdbdbd', 'axes.linewidth': .8, 'axes.spines.top': False, 'axes.spines.right': False,
+    'axes.grid': False, 'grid.color': '#c8c8c8', 'grid.linewidth': .6, 'grid.alpha': .5,
+    'axes.labelcolor': '#444444', 'axes.labelsize': 9, 'xtick.color': MUTED, 'ytick.color': MUTED,
+    'xtick.labelsize': 8, 'ytick.labelsize': 8, 'xtick.major.size': 3, 'ytick.major.size': 3,
+    'axes.titlesize': 10, 'axes.titleweight': 'normal', 'axes.titlelocation': 'left', 'axes.titlecolor': INK,
+    'figure.titlesize': 11, 'figure.titleweight': 'normal', 'legend.frameon': False, 'legend.fontsize': 8,
+    'lines.linewidth': 1.6, 'lines.markersize': 4, 'errorbar.capsize': 0, 'font.family': 'DejaVu Sans',
+    'axes.prop_cycle': matplotlib.cycler(color=['#257de0', '#00b894', '#6a4ce2', '#f2a600', GREY])})
 
 MD = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'nb_text.json'), encoding='utf-8'))
 FOV = 32.0
@@ -67,9 +83,9 @@ test_m = te.index.to_numpy()                                  # movie rows of th
 
 OPTS = (1, 2, 4, 5)                                           # method 3 (3D U-Net) was not run on v3
 METHOD = {1: '1 single frame', 2: '2 frame + neighbours', 4: '4 disk subtraction', 5: '5 disk subtr. + neighbours'}
-MCOL = {1: 'tab:blue', 2: 'tab:green', 4: 'tab:purple', 5: 'tab:red'}
+MCOL = {1: '#257de0', 2: '#00b894', 4: '#6a4ce2', 5: '#f2a600'}        # categorical, checked for colour-blind separation
 BAR_LAB = {1: 'single\nframe', 2: 'frame +\nneigh.', 4: 'disk\nsubtract', 5: 'disk sub.\n+ neigh.'}
-TCOL = {'none': 'k', 'bhex_n0': 'tab:orange', 'ngeht_n0': 'tab:blue', 'eht_n0': 'tab:red'}
+TCOL = {'none': '#0e3d7e', 'bhex_n0': '#2370cd', 'ngeht_n0': '#519ced', 'eht_n0': '#84b9f3'}   # one blue, lighter = blurrier
 run1 = lambda o, s, tag='none': f'opt{o}_{s}' + ('' if tag == 'none' else f'_{tag}')
 def parse1(r):                                                # 'opt2_I_eht_n0' -> (2, 'I', 'eht_n0')
     p = r.split('_'); return int(p[0][3]), p[1], '_'.join(p[2:]) or 'none'
@@ -131,10 +147,10 @@ def fig_bars():
                 r = run1(o, s)
                 if r in tab1.index:
                     a_.bar(OPTS.index(o) + (j - .5) * .38, tab1.loc[r, sc], .36, color=MCOL[o], hatch='//' if s == 'IQU' else None,
-                           edgecolor='k', lw=.5)
+                           edgecolor='white', lw=.8)
         a_.set_xticks(range(len(OPTS))); a_.set_xticklabels([BAR_LAB[o] for o in OPTS], fontsize=8)
         a_.set_title(sc, fontsize=10)
-    ax[0].legend([plt.Rectangle((0, 0), 1, 1, fc='0.8', ec='k', lw=.5, hatch=h) for h in (None, '//')], ['input I', 'input IQU'], fontsize=8)
+    ax[0].legend([plt.Rectangle((0, 0), 1, 1, fc=GREY, ec='white', lw=.8, hatch=h) for h in (None, '//')], ['input I', 'input IQU'], fontsize=8)
     plt.tight_layout(); return fig
 
 
@@ -265,7 +281,7 @@ def fig_iqu_vs_i(tag='none'):
     for a_, o in zip(ax, pairs):
         x, y = T[run1(o, 'I', tag)].relL2.to_numpy(), T[run1(o, 'IQU', tag)].relL2.to_numpy()
         a_.hist2d(np.log10(x), np.log10(y), 60, range=[[-3, 0.5], [-3, 0.5]], cmap='magma_r', cmin=1)
-        a_.plot([-3, .5], [-3, .5], 'c-')
+        a_.plot([-3, .5], [-3, .5], c=INK, ls=':', lw=.9)
         a_.set_title(f'{METHOD[o]}\nIQU better on {(y < x).mean():.0%} of frames, median ratio {np.median(y / x):.2f}', fontsize=10)
         a_.set_xlabel('log10 relL2, input I'); a_.set_ylabel('log10 relL2, input IQU')
     fig.suptitle(TAG_LAB[tag], fontsize=11); plt.tight_layout(); return fig
@@ -310,7 +326,7 @@ def fig_movie(movie_id, tag, runs, n_frames=7, stretch='asinh'):
             ax[2 + k, c].text(2, 124, f'relL2 {np.linalg.norm(p - ct) / np.linalg.norm(ct):.3f}', color='w', fontsize=7, va='top')
     for k, lab in enumerate(['A (input)', 'true C'] + [f'pred. {r}' for r in runs]): ax[k, 0].set_ylabel(lab, fontsize=8)
     for a_ in ax.flat: a_.set_xticks([]); a_.set_yticks([])
-    fig.suptitle(f'{TAG_LAB[tag]} — test movie {movie_id}: share {mov.share[m]:.2f}, log R {mov.logR[m]:.2f}, <F_A> {mov.FA_mean[m]:.2f} Jy, '
+    fig.suptitle(f'{TAG_LAB[tag]} · test movie {movie_id}: share {mov.share[m]:.2f}, log R {mov.logR[m]:.2f}, <F_A> {mov.FA_mean[m]:.2f} Jy, '
                  f'inc {mov.inc[m]:.0f}°, a {mov.a[m]:.2f}, θ_spot {mov.th_spot[m]:.0f}°, r_spot {mov.r_spot[m]:.1f} M, {Tm} frames, '
                  f'cadence {mov.cadence_min[m]:.1f} min', fontsize=9)
     plt.tight_layout(); return fig
@@ -336,14 +352,14 @@ def fig_lc(movie, tag, runs):
     m = row_of_id[movie]; f = fra[fra.movie == m]; s = MOV[tag].scale[m]
     nz = lambda y: y.where(y > 0)
     fig, ax = plt.subplots(2, 1, figsize=(10, 6.2), sharex=True, gridspec_kw=dict(height_ratios=[2, 1]))
-    ax[0].plot(f.t_min, nz(f.FC), 'k-', lw=2.5, label='truth (n=0 + n≥1)'); ax[0].plot(f.t_min, nz(f.FC_n0), 'k:', label='truth, n=0')
-    ax[0].plot(f.t_min, nz(f.FC_n1), 'k-.', label='truth, n≥1')
+    ax[0].plot(f.t_min, nz(f.FC), c=INK, lw=2.5, label='truth (n=0 + n≥1)'); ax[0].plot(f.t_min, nz(f.FC_n0), c=INK, ls=':', label='truth, n=0')
+    ax[0].plot(f.t_min, nz(f.FC_n1), c=INK, ls='-.', label='truth, n≥1')
     for r in runs:
         tm = T[r][T[r].movie == m]; st_ = style1(r)
         ax[0].plot(tm.t_min, nz(tm.flux_pred * s), **st_); ax[1].plot(tm.t_min, tm.dF, **st_)
     ax[0].set_yscale('log'); ax[0].set_ylabel('spot flux [Jy]'); ax[0].legend(fontsize=7, ncol=2); ax[0].grid(alpha=.3, which='both')
-    ax[1].axhline(0, c='k', lw=.8); ax[1].set_ylabel('ΔF = F̂ − F [mJy]'); ax[1].set_xlabel('time [min]'); ax[1].grid(alpha=.3)
-    ax[0].set_title(f'{TAG_LAB[tag]} — test movie {movie}: share {mov.share[m]:.2f}, log R {mov.logR[m]:.2f}', fontsize=10)
+    ax[1].axhline(0, c=INK, lw=.8); ax[1].set_ylabel('ΔF = F̂ − F [mJy]'); ax[1].set_xlabel('time [min]'); ax[1].grid(alpha=.3)
+    ax[0].set_title(f'{TAG_LAB[tag]} · test movie {movie}: share {mov.share[m]:.2f}, log R {mov.logR[m]:.2f}', fontsize=10)
     plt.tight_layout(); return fig
 
 
@@ -369,7 +385,7 @@ def fig_disk(movie, tag, rr):
         ax[i, 2].set_title(f'B̂ − B: {np.abs(res).mean() * s * 1e6:.2f} µJy/px, Σ = {res.sum() * s * 1e3:+.1f} mJy', fontsize=9)
         ax[i, 0].set_ylabel(r, fontsize=8)
     for a_ in ax.flat: a_.set_xticks([]); a_.set_yticks([])
-    fig.suptitle(f'{TAG_LAB[tag]} — test movie {movie}: window-mean F_B = {b.sum() * s:.2f} Jy, share {mov.share[m]:.2f}, '
+    fig.suptitle(f'{TAG_LAB[tag]} · test movie {movie}: window-mean F_B = {b.sum() * s:.2f} Jy, share {mov.share[m]:.2f}, '
                  f'disk variation (unblurred) {DV[movie] * 1e6:.2f} µJy/px', fontsize=10)
     plt.tight_layout(); return fig
 
@@ -437,7 +453,7 @@ def fig_dpa(movie_id, runs):
                 v = y.to_numpy(float).copy(); ok = np.isfinite(v); v[ok] = np.degrees(np.unwrap(np.radians(v[ok]))); y = ref = pd.Series(v, y.index)
             else:
                 y = pd.Series(np.where(ref.notna(), ref + dpa.wrap(y - ref), y), y.index)
-            st_ = dict(c='k', lw=2.5, ls='-') if s == 'exact' else dict(c='0.55', lw=1.5, ls='--') if s == 'GT' else dict(c=MCOL[parse1(s)[0]], lw=1.2, ls=ls_of(s))
+            st_ = dict(c=INK, lw=2.5, ls='-') if s == 'exact' else dict(c='0.55', lw=1.5, ls='--') if s == 'GT' else dict(c=MCOL[parse1(s)[0]], lw=1.2, ls=ls_of(s))
             st_['zorder'] = 3 if s in ('exact', 'GT') else 2
             a_.plot(y.index * cad, y, marker='o', ms=4, label={'exact': 'exact (dataset)', 'GT': 'true C, segmented'}.get(s, s), **st_)
             if not what.startswith('PA₀'):
@@ -485,7 +501,7 @@ def fig_dpa_hist():
     for a_, (k, f) in zip(ax.flat, PF.items()):
         ok = f.dpa_true.notna() & f.dpa_pred.notna()
         a_.hist2d(f.dpa_true[ok], f.dpa_pred[ok], 72, range=[[-180, 180], [-180, 180]], cmap='magma_r', cmin=1, norm=mcolors.LogNorm())
-        a_.plot([-180, 180], [-180, 180], 'c-', lw=.8)
+        a_.plot([-180, 180], [-180, 180], c=INK, ls=':', lw=.8)
         a_.set_title(f'{k}\nmedian |ΔDPA| {f.eD.median():.2f}°, within 10°: {(f.eD[ok] < 10).mean():.0%}', fontsize=9)
         a_.set_xlabel('exact DPA [deg]'); a_.set_ylabel('recovered DPA [deg]')
     plt.tight_layout(); return fig
@@ -585,7 +601,7 @@ SEG_LOW = ['|ΔDPA| median [deg]', '|ΔDPA| p90 [deg]', '|ΔPA₀| median [deg]'
            'missed primary [%]', 'missed secondary [%]']                                    # lower = better
 SEG_HIGH = ['within 10° [%]', 'DPA measured [%]']
 seg_tag = lambda s: s[3:] if s.startswith('GT_') else parse1(s)[2]
-seg_lab = lambda s: f'true C, segmented — {TAG_LAB[s[3:]]}' if s.startswith('GT_') else s
+seg_lab = lambda s: f'true C, segmented, {TAG_LAB[s[3:]]}' if s.startswith('GT_') else s
 
 @st.cache_data(show_spinner=False)
 def seg_table(srcs, thr, ref='exact'):
@@ -659,10 +675,10 @@ def fig_seg_heat(metric, thr, ref='exact'):
         a_.imshow(np.where(fin, v, np.nan), cmap='RdYlGn' if metric in SEG_HIGH else 'RdYlGn_r', aspect='auto',
                   vmin=np.nanmin(v) if fin.any() else 0, vmax=np.nanmax(v) if fin.any() else 1)
         for (i, j), x in np.ndenumerate(v):
-            a_.text(j, i, f'{x:.3g}' if np.isfinite(x) else 'not run', ha='center', va='center', fontsize=8, c='k' if np.isfinite(x) else '0.5')
+            a_.text(j, i, f'{x:.3g}' if np.isfinite(x) else 'not run', ha='center', va='center', fontsize=8, c=INK if np.isfinite(x) else '0.5')
         a_.set_xticks(range(len(TAGS))); a_.set_xticklabels([TAG_LAB[t] for t in TAGS], fontsize=8)
         a_.set_yticks(range(len(rows_))); a_.set_yticklabels(rows_ if a_ is ax[0] else [], fontsize=8)
-        a_.axhline(0.5, c='k', lw=1); a_.set_title(f'{metric}, input {s_}', fontsize=10)
+        a_.axhline(0.5, c=INK, lw=1); a_.set_title(f'{metric}, input {s_}', fontsize=10)
     plt.tight_layout(); return fig
 
 def fig_dpa_scatter(srcs, thr, ref='exact'):
@@ -673,7 +689,7 @@ def fig_dpa_scatter(srcs, thr, ref='exact'):
         f = seg_frames(s, thr, ref); ok = f.dpa_t.notna() & f.dpa_p.notna()
         if ok.sum():
             a_.hist2d(f.dpa_t[ok], f.dpa_p[ok], 72, range=[[-180, 180], [-180, 180]], cmap='magma_r', cmin=1, norm=mcolors.LogNorm())
-        a_.plot([-180, 180], [-180, 180], 'c-', lw=.8); a_.set_xlim(-180, 180); a_.set_ylim(-180, 180)
+        a_.plot([-180, 180], [-180, 180], c=INK, ls=':', lw=.8); a_.set_xlim(-180, 180); a_.set_ylim(-180, 180)
         a_.set_title(f'{seg_lab(s)}\n{ok.sum()} frames, median |ΔDPA| {f.eD.median():.1f}°, ≤10°: {rate(f.eD < 10, f.eD.notna()):.0f} %', fontsize=8)
         a_.set_xlabel('true DPA [deg]' if ref == 'exact' else 'DPA of the segmented true C [deg]', fontsize=8); a_.set_ylabel('predicted DPA [deg]', fontsize=8); a_.tick_params(labelsize=7)
     plt.tight_layout(); return fig
@@ -719,10 +735,10 @@ def page_seg():
     st.markdown('**Against every parameter.** One score, the same method, every movie parameter.')
     mt = st.selectbox('score', list(SEG_MET), key='sg_gm')
     params = st.multiselect('parameters', list(XPAR), default=list(XPAR), format_func=xlab, key='sg_gp')
-    if params: plot(fig_seg_grid, mt, runs, thr, tuple(params), f'{mt} — {METHOD[o]}', ref)
+    if params: plot(fig_seg_grid, mt, runs, thr, tuple(params), f'{mt}, {METHOD[o]}', ref)
 
     st.markdown('**Predicted against true DPA.** Test frames with a DPA in both, one panel per source (log colour scale); '
-                'points on the cyan diagonal are exact.')
+                'points on the dotted diagonal are exact.')
     plot(fig_dpa_scatter, runs, thr, ref)
 
 
@@ -761,7 +777,7 @@ def fig_t2_scatter(arch, stokes):
             x, y, e = d[n + '_true'], d[n + '_pred'], d[n + '_sig']
             if n == 'logP': x, y, e = 10 ** x, 10 ** y, np.log(10) * 10 ** y * e
             a_ = ax[i, j]; a_.errorbar(x, y, e, fmt='.', ms=3, c=TCOL[t], ecolor=TCOL[t], elinewidth=.4, alpha=.6)
-            lo, hi = min(x.min(), y.min()), max(x.max(), y.max()); a_.plot([lo, hi], [lo, hi], 'k:', lw=.8)
+            lo, hi = min(x.min(), y.min()), max(x.max(), y.max()); a_.plot([lo, hi], [lo, hi], c=INK, ls=':', lw=.8)
             rm = np.sqrt(((y - x) ** 2).mean()); a_.set_title(f'{TAG_LAB[t]}: RMSE {rm:.3g}', fontsize=8)
             if n == 'logP': a_.set_xscale('log'); a_.set_yscale('log'); log_ticks(a_)
             a_.tick_params(labelsize=7); a_.grid(alpha=.3)
@@ -769,6 +785,108 @@ def fig_t2_scatter(arch, stokes):
             if j == 0: a_.set_ylabel('predicted', fontsize=8)
     fig.suptitle(f'{arch}, input {stokes}: predicted against true (bars: the network\'s 1σ)', fontsize=10)
     plt.tight_layout(); return fig
+
+# ---- task 2 on one movie (shown under the task-1 movie), and the distributions of predictions and of σ
+PRIOR = {'inc': (120, 179), 'a': (-0.99, 0.99), 'th_spot': (60, 120), 'r_spot': (3, 7)}          # sampling ranges of the dataset
+T2NAME = {'inc': 'inclination', 'a': 'spin a', 'th_spot': 'θ_spot', 'r_spot': 'r_spot', 'logP': 'period P'}
+T2UNIT = {'inc': '°', 'a': '', 'th_spot': '°', 'r_spot': ' M', 'logP': ' min'}
+NET2 = [(a, s) for a in ('pool', 'xattn') for s in ('I', 'IQU')]
+
+def t2_movie(movie_id, tag):
+    """{'pool, I': row, ...}: test predictions of the task-2 networks of one data version for one movie"""
+    P2 = task2(); out = {}
+    for a, s in NET2:
+        k = base2(a, s, tag)
+        if k in P2 and (r := P2[k][P2[k].id == movie_id]).shape[0]: out[f'{a}, {s}'] = r.iloc[0]
+    return out
+
+def t2_val(r, n, what='pred'):
+    """value and its 1σ interval in display units (P in minutes)"""
+    if what == 'true': v = r[n + '_true']; return (10 ** v,) * 3 if n == 'logP' else (v,) * 3
+    v, e = r[n + '_pred'], r[n + '_sig']
+    return (10 ** v, 10 ** (v - e), 10 ** (v + e)) if n == 'logP' else (v, v - e, v + e)
+
+def t2_fmt(n, v):
+    return f'{v:+.2f}' if n == 'a' else f'{v:.1f}' if n in ('inc', 'th_spot', 'logP') else f'{v:.2f}'
+
+def fig_t2_movie(movie_id, tag):
+    """one panel per parameter: grey band = sampling range, ink line = truth, orange = each network's estimate ± 1σ"""
+    rows = t2_movie(movie_id, tag); names = list(rows); r0 = rows[names[0]]
+    fig, ax = plt.subplots(1, len(TGT), figsize=(2.75 * len(TGT), 0.36 * len(names) + 1.35), sharey=True)
+    for a_, n in zip(ax, TGT):
+        lo, hi = PRIOR.get(n, (mov.P_min.min(), mov.P_min.max())); tv = t2_val(r0, n, 'true')[0]
+        a_.axvspan(lo, hi, color='#f1f1ef', lw=0, zorder=0)
+        a_.axvline(tv, c=INK, lw=1.6, zorder=2)
+        for i, k in enumerate(names):
+            v, l, h = t2_val(rows[k], n)
+            a_.plot([l, h], [i, i], c=SPOT, lw=2.2, solid_capstyle='round', zorder=3)
+            a_.plot(v, i, 'o', ms=6.5, mfc=SPOT if k.endswith(' I') else 'white', mec=SPOT, mew=1.6, zorder=4)
+        xs = np.array([tv] + [x for k in names for x in t2_val(rows[k], n)], float)      # zoom on truth and estimates
+        w = max(np.abs(xs - tv).max() * 1.3, .02 * (hi - lo)); a_.set_xlim(tv - w, tv + w)
+        a_.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
+        a_.set_title(f'{T2NAME[n]}, true {t2_fmt(n, tv)}{T2UNIT[n]}', fontsize=9)
+        a_.spines['left'].set_visible(False); a_.tick_params(axis='y', length=0); a_.grid(axis='x')
+    ax[0].set_yticks(range(len(names))); ax[0].set_yticklabels(names, fontsize=8.5, color=INK); ax[0].set_ylim(len(names) - .4, -.6)
+    plt.tight_layout(w_pad=1.2); return fig
+
+def t2_movie_table(movie_id, tag):
+    rows = t2_movie(movie_id, tag); r0 = next(iter(rows.values())); out = {}
+    out['true'] = {T2NAME[n]: t2_fmt(n, t2_val(r0, n, 'true')[0]) for n in TGT} | {f'{T2NAME[n]} error / σ': '' for n in TGT}
+    for k, r in rows.items():
+        out[k] = {}
+        for n in TGT:
+            v, l, h = t2_val(r, n); out[k][T2NAME[n]] = f'{t2_fmt(n, v)} ± {t2_fmt(n, (h - l) / 2).lstrip("+")}'
+            out[k][f'{T2NAME[n]} error / σ'] = f"{(r[n + '_pred'] - r[n + '_true']) / r[n + '_sig']:+.1f}"
+    return pd.DataFrame(out).T[[c for n in TGT for c in (T2NAME[n], f'{T2NAME[n]} error / σ')]]
+
+def t2_disp(d, n):
+    """true, predicted and 1σ of every test movie in display units: P in minutes, its σ as a fraction σ_P / P"""
+    t, p, s = d[n + '_true'].to_numpy(), d[n + '_pred'].to_numpy(), d[n + '_sig'].to_numpy()
+    return (10 ** t, 10 ** p, np.log(10) * s) if n == 'logP' else (t, p, s)
+
+def fig_t2_dists(arch, stokes):
+    """row 1: predicted values against the true distribution; row 2: the 1σ the network reports (dotted: the RMSE it actually
+    makes); row 3: error / σ against a unit normal (ink), with the share inside ±1σ per data version (68 % if σ is right)"""
+    P2 = task2(); tags = [t for t in TAGS if base2(arch, stokes, t) in P2]
+    fig, ax = plt.subplots(3, len(TGT), figsize=(3.15 * len(TGT), 8.4), squeeze=False)
+    zz = np.linspace(-4, 4, 200)
+    for j, n in enumerate(TGT):
+        D = {t: t2_disp(P2[base2(arch, stokes, t)], n) for t in tags}
+        tv = D[tags[0]][0]
+        allp = np.concatenate([D[t][1] for t in tags] + [tv])
+        if n == 'logP':
+            bins = np.geomspace(np.quantile(allp, .002), np.quantile(allp, .998), 31)
+        else:
+            bins = np.linspace(np.quantile(allp, .002), np.quantile(allp, .998), 31)
+        ax[0, j].hist(tv, bins, color='#e4e4e2', label='true (test movies)', density=True)
+        allsig = np.concatenate([D[t][2] for t in tags]); sb = np.linspace(0, np.quantile(allsig, .98), 200)
+        xg = np.geomspace(bins[0], bins[-1], 200) if n == 'logP' else np.linspace(bins[0], bins[-1], 200)
+        for t in tags:
+            t_, p_, s_ = D[t]; c = TCOL[t]
+            if n == 'logP':                                  # density per unit of P on the log axis
+                k = gaussian_kde(np.log10(p_)); ax[0, j].plot(xg, k(np.log10(xg)) / (xg * np.log(10)), c=c, lw=1.7, label=TAG_LAB[t])
+            else:
+                ax[0, j].plot(xg, gaussian_kde(p_)(xg), c=c, lw=1.7, label=TAG_LAB[t])
+            ax[1, j].plot(sb, gaussian_kde(s_, bw_method=.25)(sb), c=c, lw=1.7)
+            e = (p_ / t_ - 1) if n == 'logP' else (p_ - t_)
+            ax[1, j].axvline(np.sqrt(np.mean(e ** 2)), c=c, ls=':', lw=1.4)
+            z = (P2[base2(arch, stokes, t)][n + '_pred'] - P2[base2(arch, stokes, t)][n + '_true']) / P2[base2(arch, stokes, t)][n + '_sig']
+            ax[2, j].plot(zz, gaussian_kde(z.clip(-6, 6), bw_method=.3)(zz), c=c, lw=1.7)
+        ax[2, j].plot(zz, np.exp(-zz ** 2 / 2) / np.sqrt(2 * np.pi), c=INK, ls='--', lw=1.1)
+        cov = ' / '.join(f'{100 * (np.abs((P2[base2(arch, stokes, t)][n + "_pred"] - P2[base2(arch, stokes, t)][n + "_true"]) / P2[base2(arch, stokes, t)][n + "_sig"]) < 1).mean():.0f}%'
+                           for t in tags)
+        ax[2, j].set_title(f'inside ±1σ: {cov}', fontsize=8, color=MUTED)
+        if n == 'logP': ax[0, j].set_xscale('log'); log_ticks(ax[0, j])
+        ax[0, j].set_title(T2LAB[n], fontsize=9)
+        ax[1, j].set_xlabel('σ_P / P' if n == 'logP' else f'1σ{T2UNIT[n]}'.replace('1σ°', '1σ [deg]').replace('1σ M', '1σ [M]'), fontsize=8)
+        ax[2, j].set_xlabel('(predicted − true) / σ', fontsize=8)
+        for i in range(3): ax[i, j].set_yticks([]); ax[i, j].spines['left'].set_visible(False)
+    for i, lab in enumerate(('predicted values', 'the 1σ it reports', 'error in units of σ')):
+        ax[i, 0].set_ylabel(lab, fontsize=9, color=INK)
+    h, l = ax[0, 0].get_legend_handles_labels()
+    h += [Line2D([], [], c=MUTED, ls=':', lw=1.4), Line2D([], [], c=INK, ls='--', lw=1.1)]; l += ['RMSE (row 2)', 'unit normal (row 3)']
+    fig.legend(h, l, loc='upper center', ncol=len(l), fontsize=8, frameon=False)
+    plt.tight_layout(rect=(0, 0, 1, .955)); return fig
 
 def fig_t2_grid(keys, params):
     P2 = task2()
@@ -845,15 +963,15 @@ def fig_survive(p):
 def fig_lc_blur(movie, method, stokes):
     m = row_of_id[movie]; f = fra[fra.movie == m]; nz = lambda y: y.where(y > 0)
     fig, ax = plt.subplots(2, 1, figsize=(10, 6.2), sharex=True, gridspec_kw=dict(height_ratios=[2, 1]))
-    ax[0].plot(f.t_min, nz(f.FC), 'k-', lw=2.5, label='truth')
+    ax[0].plot(f.t_min, nz(f.FC), c=INK, lw=2.5, label='truth')
     for tag in TAGS:
         r = run1(method, stokes, tag)
         if r not in T: continue
-        tm = T[r][T[r].movie == m]; kw = dict(c='0.6', lw=3) if tag == 'none' else dict(c=TCOL[tag])
+        tm = T[r][T[r].movie == m]; kw = dict(c=TCOL[tag], lw=2.2 if tag == 'none' else 1.6)
         ax[0].plot(tm.t_min, nz(tm.flux_pred * MOV[tag].scale[m]), marker='.', label=TAG_LAB[tag], **kw); ax[1].plot(tm.t_min, tm.dF, marker='.', **kw)
     ax[0].set_yscale('log'); ax[0].set_ylabel('spot flux [Jy]'); ax[0].legend(fontsize=8); ax[0].grid(alpha=.3, which='both')
-    ax[1].axhline(0, c='k', lw=.8); ax[1].set_ylabel('ΔF [mJy]'); ax[1].set_xlabel('time [min]'); ax[1].grid(alpha=.3)
-    ax[0].set_title(f'{METHOD[method]}, input {stokes} — test movie {movie}: share {mov.share[m]:.2f}, log R {mov.logR[m]:.2f}', fontsize=10)
+    ax[1].axhline(0, c=INK, lw=.8); ax[1].set_ylabel('ΔF [mJy]'); ax[1].set_xlabel('time [min]'); ax[1].grid(alpha=.3)
+    ax[0].set_title(f'{METHOD[method]}, input {stokes} · test movie {movie}: share {mov.share[m]:.2f}, log R {mov.logR[m]:.2f}', fontsize=10)
     plt.tight_layout(); return fig
 
 
@@ -897,7 +1015,7 @@ def page_scores():
     params = st.multiselect('parameters', list(XPAR), default=list(XPAR), format_func=xlab, key='g_p')
     runs = tuple(r for r in T if parse1(r)[2] == tag)
     if not runs: st.info(f'no finished runs for {TAG_LAB[tag]}')
-    elif params: plot(fig_param_grid, runs, metric, tuple(params), f'{metric} — {TAG_LAB[tag]}')
+    elif params: plot(fig_param_grid, runs, metric, tuple(params), f'{metric}, {TAG_LAB[tag]}')
     md(23)
     plot(fig_along)
     md(25)
@@ -914,6 +1032,15 @@ def page_movies():
         plot(fig_movie, movie, tag, runs, c['n_frames'], c['stretch'])
     except Exception as e:
         st.info(f'could not read the arrays of this movie ({type(e).__name__}: {e}); some files may still be uploading')
+    st.markdown('#### The hot-spot parameters of this movie (task 2)')
+    if t2_movie(movie, tag):
+        st.caption('The task-2 networks of the same data version on the same test movie. Grey band: the range the dataset samples; '
+                   'ink line: the true value; orange: each network\'s estimate with its 1σ (filled dot: input I, open: IQU). '
+                   'The table gives the numbers and the error in units of the network\'s own σ.')
+        plot(fig_t2_movie, movie, tag)
+        table(t2_movie_table(movie, tag))
+    else:
+        st.info(f'no task-2 test predictions for {TAG_LAB[tag]} yet')
     md(29)
     plot(fig_lc, movie, tag, runs)
     md(31)
@@ -994,7 +1121,13 @@ def page_task2():
                 'input; dotted = perfect prediction, bars = the predicted uncertainty σ.')
     a, b = st.columns(2)
     arch = a.selectbox('architecture', ('pool', 'xattn'), key='t2s_a'); stokes = b.selectbox('input', ('I', 'IQU'), key='t2s_s')
-    if any(base2(arch, stokes, t) in P2 for t in TAGS): plot(fig_t2_scatter, arch, stokes)
+    if any(base2(arch, stokes, t) in P2 for t in TAGS):
+        plot(fig_t2_scatter, arch, stokes)
+        st.markdown('**Distributions.** Top: what the network predicts over the test movies, per data version, on the true '
+                    'distribution (grey). Middle: the 1σ it reports; the dotted line of the same colour is the RMSE it actually '
+                    'makes, so a σ histogram centred well left of its dotted line means the network is overconfident. Bottom: '
+                    'the error divided by σ, against a unit normal (dashed); a calibrated σ puts 68 % of the movies inside ±1.')
+        plot(fig_t2_dists, arch, stokes)
 
 
 def page_blur():
@@ -1114,7 +1247,7 @@ def log_ticks(a_):
 def _diag(a_, v):
     v = v[np.isfinite(v)]
     if len(v):
-        lo, hi = v.min() / 1.2, v.max() * 1.2; a_.plot([lo, hi], [lo, hi], 'k:', lw=.8); a_.set_xlim(lo, hi); a_.set_ylim(lo, hi)
+        lo, hi = v.min() / 1.2, v.max() * 1.2; a_.plot([lo, hi], [lo, hi], c=INK, ls=':', lw=.8); a_.set_xlim(lo, hi); a_.set_ylim(lo, hi)
 
 def fig_v3v2_t1():
     tab4 = tables_v3v2()[0]
@@ -1169,10 +1302,228 @@ def page_v3v2():
     plot(fig_v3v2_t2)
 
 
+# ======================================================================================= Part 5: hot spot or disk only
+DET = 'ml/detect'                     # null_test.py: every task-1 network run on the disk-only movie B of each test movie
+DET_BASE = {'lc_rms': 'light-curve rms / mean', 'excess_max': 'max excess over the median image'}
+
+@lru_cache(None)
+def det_runs():
+    return tuple(r for r in T1 if exists(f'{DET}/{r}.csv'))
+
+@lru_cache(None)
+def det_score(run, level='movie'):
+    """predicted spot share, columns A, B (+ row = movie row, has_n0): per movie Σ_t F̂_C / Σ_t F_in over the window,
+    per frame F̂_C / F_in"""
+    d = read_csv(f'{DET}/{run}.csv')
+    if level == 'movie':
+        g = d.groupby(['id', 'input']); s = (g.F_pred.sum() / g.F_in.sum()).unstack(); s['has_n0'] = True
+    else:
+        d['share'] = d.F_pred / d.F_in; s = d.pivot_table(index=['id', 'k'], columns='input', values='share').reset_index()
+        s['has_n0'] = fra.has_n0.to_numpy()[mov.off.to_numpy()[[row_of_id[int(i)] for i in s.id]] + s.k.to_numpy()]
+        s = s.set_index('id')
+    s['row'] = [row_of_id[int(i)] for i in s.index]
+    return s
+
+@lru_cache(None)
+def det_base(tag, stat):
+    b = read_csv(f'{DET}/baseline_{tag}.csv'); return b.pivot(index='id', columns='input', values=stat)
+
+def det_src(src, level='movie'):
+    """'opt2_I_eht_n0' or 'base:<stat>:<tag>' (movies only) -> (A scores, B scores), same movie / frame order"""
+    s = det_base(*src.split(':')[2:0:-1]) if src.startswith('base:') else det_score(src, level)
+    return s.A.to_numpy(float), s.B.to_numpy(float)
+
+def det_auc(a, b):
+    r = pd.Series(np.r_[a, b]).rank().to_numpy()[:len(a)]
+    return (r.sum() - len(a) * (len(a) + 1) / 2) / (len(a) * len(b))
+
+def det_found(a, b, fa):
+    """share of spot movies above the threshold that lets through a fraction fa of the disk-only movies"""
+    thr = np.quantile(b, 1 - fa); return (a > thr).mean(), thr
+
+def det_roc(a, b):
+    x = np.r_[a, b]; y = np.r_[np.ones(len(a)), np.zeros(len(b))][np.argsort(-x, kind='mergesort')]
+    return np.r_[0, np.cumsum(1 - y) / len(b)], np.r_[0, np.cumsum(y) / len(a)]
+
+def det_table(stokes, level='movie'):
+    rows = {}
+    for tag in TAGS:
+        for o in OPTS:
+            r = run1(o, stokes, tag)
+            if r not in det_runs(): continue
+            s = det_score(r, level); a, b = det_src(r, level); thr = det_found(a, b, .01)[1]
+            rows[(TAG_LAB[tag], METHOD[o])] = {'AUC': det_auc(a, b), 'found, 1 % false alarms': det_found(a, b, .01)[0],
+                                               'found, 5 % false alarms': det_found(a, b, .05)[0]} | (
+                {'found, 1 %: n≥1-only frames': (s.A[~s.has_n0] > thr).mean()} if level == 'frame' else {}) | {
+                                               'spot share predicted, with spot (median)': np.median(a),
+                                               'spot share predicted, disk only (median)': np.median(b),
+                                               'spot share predicted, disk only (99th pct)': np.quantile(b, .99)}
+        for k, lab in DET_BASE.items():
+            if level == 'movie' and exists(f'{DET}/baseline_{tag}.csv'):
+                a, b = det_src(f'base:{k}:{tag}')
+                rows[(TAG_LAB[tag], f'no network: {lab}')] = {'AUC': det_auc(a, b), 'found, 1 % false alarms': det_found(a, b, .01)[0],
+                                                              'found, 5 % false alarms': det_found(a, b, .05)[0]}
+    t = pd.DataFrame(rows).T; t.index.names = ['data', 'detector']; return t
+
+def _hist_ab(a_, a, b, lab, log=True):
+    lo = max(min(np.quantile(a, .005), np.quantile(b, .005)), 1e-6) if log else min(a.min(), b.min())
+    hi = max(a.max(), b.max())
+    bins = np.geomspace(lo, hi * 1.01, 40) if log else np.linspace(lo, hi, 40)
+    a_.hist(np.clip(b, lo, None), bins, color=GREY, alpha=.45, lw=0, label='disk only (B)')
+    a_.hist(np.clip(a, lo, None), bins, color=SPOT, alpha=.55, lw=0, label='disk + spot (A)')
+    a_.hist(np.clip(b, lo, None), bins, histtype='step', color=GREY, lw=1.2)
+    a_.hist(np.clip(a, lo, None), bins, histtype='step', color=SPOT, lw=1.2)
+    f1, thr = det_found(a, b, .01)
+    a_.axvline(thr, c=INK, ls='--', lw=1)
+    if log: a_.set_xscale('log')
+    a_.set_yticks([]); a_.spines['left'].set_visible(False)
+    a_.set_title(f'{lab}\nAUC {det_auc(a, b):.3f}, {100 * f1:.0f} % found at 1 % false alarms', fontsize=9)
+
+def fig_det_hist(tag, stokes, level='movie'):
+    """one panel per detector: its score on the 496 spot movies (orange) and on the same movies without the spot (grey);
+    dashed: the threshold that lets 1 % of the disk-only movies through"""
+    srcs = [(run1(o, stokes, tag), METHOD[o]) for o in OPTS if run1(o, stokes, tag) in det_runs()]
+    if level == 'movie': srcs += [(f'base:{k}:{tag}', f'no network: {lab}') for k, lab in DET_BASE.items()]
+    fig, ax = plt.subplots(2, 3 if level == 'movie' else 2, figsize=(13.5 if level == 'movie' else 9.6, 6.4))
+    for a_, (s, lab) in zip(ax.flat, srcs):
+        a, b = det_src(s, level); _hist_ab(a_, a, b, lab)
+        a_.set_xlabel('predicted spot share of the total flux' if not s.startswith('base:') else lab, fontsize=8)
+    for a_ in ax.flat[len(srcs):]: a_.axis('off')
+    h, l = ax[0, 0].get_legend_handles_labels()
+    unit = 'movies' if level == 'movie' else 'frames'
+    fig.legend(h + [Line2D([], [], c=INK, ls='--', lw=1)], [f'{l[0]}, {unit}', f'{l[1]}, {unit}', '1 % false-alarm threshold'], loc='upper center', ncol=3, fontsize=8)
+    plt.tight_layout(rect=(0, 0, 1, .94), h_pad=2); return fig
+
+def fig_det_roc(stokes, level='movie'):
+    """one panel per data version: share of spot movies found against the share of disk-only movies flagged (log x)"""
+    tags = [t for t in TAGS if any(run1(o, stokes, t) in det_runs() for o in OPTS)]
+    fig, ax = plt.subplots(1, len(tags), figsize=(3.6 * len(tags), 3.7), sharey=True, squeeze=False); ax = ax[0]
+    for a_, t in zip(ax, tags):
+        for o in OPTS:
+            r = run1(o, stokes, t)
+            if r in det_runs(): a_.plot(*det_roc(*det_src(r, level)), c=MCOL[o], lw=1.8, label=METHOD[o], drawstyle='steps-post')
+        for (k, lab), ls in zip(DET_BASE.items(), ('--', ':')):
+            if level == 'movie' and exists(f'{DET}/baseline_{t}.csv'): a_.plot(*det_roc(*det_src(f'base:{k}:{t}')), c=GREY, ls=ls, lw=1.4, label=lab, drawstyle='steps-post')
+        a_.plot([1e-3, 1], [1e-3, 1], c=INK, ls=':', lw=.8)
+        a_.set_xscale('log'); a_.set_xlim(1.5e-3 if level == 'movie' else 1e-4, 1); a_.set_ylim(0, 1.02); a_.grid(alpha=.5)
+        a_.set_title(TAG_LAB[t], fontsize=10); a_.set_xlabel(f'disk-only {level}s flagged', fontsize=8)
+        a_.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{100 * v:g} %'))
+        a_.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{100 * v:.0f} %'))
+    ax[0].set_ylabel(f'{level}s with spot found', fontsize=8)
+    h, l = ax[0].get_legend_handles_labels()
+    fig.legend(h, l, loc='upper center', ncol=len(l), fontsize=8); plt.tight_layout(rect=(0, 0, 1, .88)); return fig
+
+def fig_det_vs(o, stokes, params, level='movie', fa=.01, ncol=5):
+    """per parameter: share of spot movies found (solid) and share of disk-only movies flagged (dotted) at the threshold
+    with fa false alarms overall, one line per data version"""
+    params = list(params); nr = -(-len(params) // ncol)
+    fig, ax = plt.subplots(nr, ncol, figsize=(3.4 * ncol, 2.75 * nr + .8), squeeze=False, sharey=True)
+    for t in TAGS:
+        r = run1(o, stokes, t)
+        if r not in det_runs(): continue
+        s = det_score(r, level); thr = np.quantile(s.B, 1 - fa)
+        for a_, p in zip(ax.flat, params):
+            x = xval(p, s.row)
+            a_.plot(*binned_agg(x, 100 * (s.A.to_numpy() > thr), 'mean', nb=6, min_n=15), c=TCOL[t], marker='o', ms=3.5, lw=1.8, label=TAG_LAB[t])
+            a_.plot(*binned_agg(x, 100 * (s.B.to_numpy() > thr), 'mean', nb=6, min_n=15), c=TCOL[t], ls=':', lw=1.4)
+    for a_, p in zip(ax.flat, params):
+        a_.set_xlabel(xlab(p), fontsize=8); a_.set_ylim(-3, 103); a_.grid(alpha=.5)
+    for a_ in ax.flat[len(params):]: a_.axis('off')
+    for a_ in ax[:, 0]: a_.set_ylabel(f'% of {level}s', fontsize=8)
+    h, l = ax.flat[0].get_legend_handles_labels()
+    h += [Line2D([], [], c=MUTED, lw=1.8), Line2D([], [], c=MUTED, ls=':', lw=1.4)]; l += [f'{level}s with spot found', f'disk-only {level}s flagged']
+    fig.legend(h, l, loc='upper center', ncol=len(l), fontsize=8)
+    plt.tight_layout(rect=(0, 0, 1, 1 - .8 / (2.75 * nr + .8))); return fig
+
+@lru_cache(None)
+def det_ex():
+    """example movies of the null test: id -> (first row in the ex arrays, T)"""
+    ids = read_csv(f'{DET}/ex_movies.csv').id.astype(int).tolist(); Ts = [int(mov['T'][row_of_id[i]]) for i in ids]
+    return dict(zip(ids, zip(np.r_[0, np.cumsum(Ts)[:-1]].astype(int).tolist(), Ts)))
+
+def fig_det_example(movie_id, run, n_frames=7):
+    """rows: the movie with the spot (A) and the network's spot; the same movie without the spot (B) and the network's spot.
+    Network rows share one colour scale in Jy/px (the brightest true spot pixel), so a faint false spot looks faint."""
+    o, s, tag = parse1(run); m, Tm, off, i0 = frames_of(movie_id); e0, _ = det_ex()[movie_id]
+    A_, C_, PA = (x.astype(float) for x in npy_rows_multi((f'ml/test_arrays/{tag}/A.npy', f'ml/test_arrays/{tag}/C.npy',
+                                                           f'ml/results/{run}/test_pred.npy'), i0, i0 + Tm))
+    B_ = npy_rows(f'{DET}/ex/{tag}_B.npy', e0, e0 + Tm).astype(float); PB = npy_rows(f'{DET}/ex/{run}_CB.npy', e0, e0 + Tm).astype(float)
+    d = read_csv(f'{DET}/{run}.csv'); d = d[d.id == movie_id]; dA, dB = d[d.input == 'A'], d[d.input == 'B']
+    sA = MOV[tag].scale[m]; sB = float(dB.F_in.sum() / B_.sum((1, 2)).sum())          # Jy/px of the two movies' normalisation
+    vC = float(C_.max()) * sA
+    js = np.unique(np.linspace(0, Tm - 1, n_frames).round().astype(int))
+    fig, ax = plt.subplots(4, len(js), figsize=(1.85 * len(js), 7.9), squeeze=False)
+    for c, j in enumerate(js):
+        ax[0, c].imshow(soft(A_[j, 0], A_[j, 0].max()).T, origin='lower', cmap='afmhot', vmin=0, vmax=1)
+        ax[1, c].imshow(soft(PA[j] * sA, vC).T, origin='lower', cmap='afmhot', vmin=0, vmax=1)
+        ax[2, c].imshow(soft(B_[j], B_[j].max()).T, origin='lower', cmap='afmhot', vmin=0, vmax=1)
+        ax[3, c].imshow(soft(PB[j] * sB, vC).T, origin='lower', cmap='afmhot', vmin=0, vmax=1)
+        for k, F in ((1, dA.F_pred.iloc[j]), (3, dB.F_pred.iloc[j])):
+            ax[k, c].text(3, 123, f'{1e3 * F:.0f} mJy' if abs(F) >= 1e-3 else f'{1e3 * F:.1f} mJy', color='white', fontsize=7, va='top')
+        ax[0, c].set_title(f'{fra.t_min.iloc[off + j]:.0f} min', fontsize=8, loc='center')
+    for k, lab in enumerate(['disk + spot (A)', 'network: spot', 'disk only (B)', 'network: spot']): ax[k, 0].set_ylabel(lab, fontsize=8, color=INK)
+    for a_ in ax.flat: a_.set_xticks([]); a_.set_yticks([]); [sp.set_visible(False) for sp in a_.spines.values()]
+    fig.suptitle(f'{METHOD[o]}, input {s}, {TAG_LAB[tag]}: test movie {movie_id}, log R {mov.logR[m]:+.2f}, '
+                 f'true spot flux up to {1e3 * fra.FC.iloc[off:off + Tm].max():.0f} mJy', fontsize=9.5, x=.01, ha='left')
+    plt.tight_layout(); return fig
+
+
+def page_detect():
+    st.markdown('## Hot spot or disk only')
+    st.markdown(
+        'Every test movie exists twice: the disk with the hot spot (A), and the same disk, frames and turbulence without it (B). '
+        'Every task-1 network was run on both. The score is the spot share the network predicts: its spot flux divided by '
+        'the observed flux, per frame or summed over the movie. A threshold on the score is set so that 1 % (or 5 %) of the '
+        'disk-only movies or frames are flagged, and the table gives the share of the real ones found at that setting. '
+        'AUC is the chance that a random case with a spot scores higher than a random one without.\n\n'
+        'Per movie, two detectors without a network set the bar: the rms of the light curve, and the largest excess of any '
+        'frame over the median image of the movie (a moving bright patch).')
+    if not det_runs():
+        st.info('the null-test results are not online yet'); return
+    a, b = st.columns([1, 2])
+    stokes = a.radio('input', ('I', 'IQU'), horizontal=True, key='dt_s')
+    level = b.radio('decide per', ('movie', 'frame'), horizontal=True, key='dt_l',
+                    format_func={'movie': 'movie (all window frames)', 'frame': 'single frame'}.get)
+    tab = det_table(stokes, level)
+    pct = {c: '{:.1%}' for c in tab.columns if c.startswith('found')}
+    table(tab.style.format(pct | {'AUC': '{:.4f}'} | {c: '{:.4f}' for c in tab.columns if c.startswith('spot share')}, na_rep=''))
+    if level == 'frame':
+        st.caption('Frame level: the late frames hold only lensed (n ≥ 1) light, often a few percent of the spot\'s peak; '
+                   '"n≥1-only frames" is the share of those found at the 1 % threshold. The two detectors without a network '
+                   'work on whole movies and are left out here.')
+    st.markdown('### The two score distributions')
+    tag = st.selectbox('data', TAGS, format_func=TAG_LAB.get, key='dt_t')
+    plot(fig_det_hist, tag, stokes, level)
+    st.markdown('### Found against flagged, every data version')
+    plot(fig_det_roc, stokes, level)
+    st.markdown('### Where detection fails')
+    st.caption(f'Threshold at 1 % false alarms over all disk-only {level}s. Per parameter bin, solid lines show the share of '
+               f'{level}s with a spot that are found; dotted lines show the share of disk-only {level}s flagged (1 % on average).')
+    a, b = st.columns([1, 3])
+    o = a.selectbox('method', OPTS, index=OPTS.index(2), format_func=METHOD.get, key='dt_o')
+    params = b.multiselect('parameters', list(XPAR), default=['logR', 'share', 'inc', 'a', 'r_spot', 'th_spot', 'diam', 'sigma', 'FB0', 'P_min'],
+                           format_func=xlab, key='dt_p')
+    if params: plot(fig_det_vs, o, stokes, tuple(params), level)
+    st.markdown('### One movie with and without the spot')
+    st.caption('The network rows share one colour scale, set by the brightest true spot pixel, so a faint false spot looks faint. '
+               'The number in each panel is the spot flux predicted in that frame. The examples span the range of log R, '
+               'the spot-to-disk flux ratio.')
+    ex = list(det_ex())
+    a, b = st.columns([2, 1])
+    mid = a.select_slider('example movie (by log R)', options=ex, value=ex[len(ex) // 2], format_func=MOVIE_LAB.get, key='dt_m')
+    runs = [r for r in det_runs() if parse1(r)[2] == tag and parse1(r)[1] == stokes]
+    run = b.selectbox('network', runs, index=next((i for i, r in enumerate(runs) if parse1(r)[0] == o), 0), key='dt_r')
+    try:
+        plot(fig_det_example, mid, run)
+    except Exception as e:
+        st.info(f'could not read this example ({type(e).__name__}); its files may still be uploading')
+
+
 def page_reading():
     md('reading')
 
 
 PAGES = {'ML · overview and runs': page_overview, 'ML 1 · primary/secondary images & DPA': page_seg, 'ML 1 · task 1 scores (relL2)': page_scores,
-         'ML 1 · task 1 movies and angles': page_movies, 'ML 2 · task 2 parameters': page_task2, 'ML 3 · blurred movies': page_blur,
-         'ML 4 · v3 against v2': page_v3v2, 'ML · reading of the results': page_reading}
+         'ML 1 · task 1 movies, angles and parameters': page_movies, 'ML 2 · task 2 parameters': page_task2, 'ML 3 · blurred movies': page_blur,
+         'ML 4 · v3 against v2': page_v3v2, 'ML 5 · hot spot or disk only': page_detect,
+         'ML · reading of the results': page_reading}

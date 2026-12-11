@@ -35,7 +35,7 @@ for f in ['movies.csv', 'frames.csv']:
     link(f'{ML}/data/{f}', f'{OUT}/data/{f}')
 for tag in [t for t in TAGS if t != 'none']:
     link(f'{TAGS[tag]}/movies.csv', f'{OUT}/data_obs/{tag}/movies.csv')
-for d in ['dpa', 'nb_cache', 'results', 'results_params']:
+for d in ['dpa', 'nb_cache', 'results', 'results_params', 'detect']:
     link_tree(f'{ML}/{d}', f'{OUT}/{d}')
 
 # run status (all v3 runs finished on 2026-11-03; kept so ml.py can tell 'not online' from 'not run')

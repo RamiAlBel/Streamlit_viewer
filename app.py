@@ -255,8 +255,9 @@ def distributions():
 
 st.title('ipole_abc ADAF hot-spot movies (v3)')
 st.caption('Sgr A*, 230 GHz, Kerr; A = noisy disk + hot spot, B = noisy disk, C = hot spot only; plus disk-only movies.')
-ML_PAGES = ['ML · overview and runs', 'ML 1 · primary/secondary images & DPA', 'ML 1 · task 1 scores (relL2)', 'ML 1 · task 1 movies and angles',
-            'ML 2 · task 2 parameters', 'ML 3 · blurred movies', 'ML 4 · v3 against v2', 'ML · reading of the results']   # = ml.PAGES (ml is imported on first visit)
+ML_PAGES = ['ML · overview and runs', 'ML 1 · primary/secondary images & DPA', 'ML 1 · task 1 scores (relL2)', 'ML 1 · task 1 movies, angles and parameters',
+            'ML 2 · task 2 parameters', 'ML 3 · blurred movies', 'ML 4 · v3 against v2', 'ML 5 · hot spot or disk only',
+            'ML · reading of the results']   # = ml.PAGES (ml is imported on first visit)
 page = st.sidebar.radio('page', ['Movie viewer', 'Parameter distributions'] + ML_PAGES)
 if page == 'Movie viewer':
     viewer()
