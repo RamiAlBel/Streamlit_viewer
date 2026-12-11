@@ -1,6 +1,6 @@
-"""Streamlit viewer for the ipole_abc dataset v3 (port of viewer.ipynb in ipole_abc_dataset_v3; ML pages in ml.py are v2 and off).
+"""Streamlit viewer for the ipole_abc dataset v3 (port of viewer.ipynb in ipole_abc_dataset_v3) and its ML results (ml.py).
 
-Data: a private Hugging Face dataset repo (HF_REPO, read with HF_TOKEN) with dataset/ as staged in hf_stage_v3/.
+Data: a private Hugging Face dataset repo (HF_REPO, read with HF_TOKEN) with dataset/ and ml/ as staged in hf_stage_v3/.
 For local testing set ABC_DATA_DIR to a folder with the same layout instead (e.g. hf_stage_v3/).
 """
 import ast, io
@@ -255,7 +255,8 @@ def distributions():
 
 st.title('ipole_abc ADAF hot-spot movies (v3)')
 st.caption('Sgr A*, 230 GHz, Kerr; A = noisy disk + hot spot, B = noisy disk, C = hot spot only; plus disk-only movies.')
-ML_PAGES = []                                      # v3 ML results are not online yet
+ML_PAGES = ['ML · overview and runs', 'ML 1 · task 1 scores', 'ML 1 · task 1 movies and angles', 'ML 2 · task 2 parameters',
+            'ML 3 · blurred movies', 'ML 4 · v3 against v2', 'ML · reading of the results']   # = ml.PAGES (ml is imported on first visit)
 page = st.sidebar.radio('page', ['Movie viewer', 'Parameter distributions'] + ML_PAGES)
 if page == 'Movie viewer':
     viewer()
